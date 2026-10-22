@@ -691,6 +691,60 @@ async function liveBackup(engine, srv, S) {
   if (errs.length) throw new Error(errs.join('; '));
 }
 
+// ---- the Repeat findings switch: hidden row, blank WASO cell, kept repeats ----
+// For an audit without the last audit's report. Off, the form hides the Repeat
+// Finding row (unless the entry is already marked as a repeat) and the WASO
+// sheet leaves Repeat Finding blank instead of "No"; the switch survives a reload.
+async function repeatSwitch(engine, srv, S) {
+  srv.st.site = site(S.current);
+  const b = await pw[engine].launch();
+  const errs = [];
+  try {
+    const ctx = await b.newContext({ serviceWorkers: 'block' });
+    const page = await ctx.newPage();
+    page.on('dialog', d => d.accept());
+    const load = async () => {
+      await page.goto(srv.base + '/index.html', { waitUntil: 'load' });
+      await page.waitForFunction(() => typeof tgLoaded !== 'undefined' && tgLoaded, null, { timeout: 30000 });
+    };
+    // The row's visibility, and the WASO Repeat Finding cells for an unmarked finding and a marked one.
+    const state = () => page.evaluate(() => {
+      const row = document.getElementById('repeatGroup');
+      const plain = wasoRow({ score: '2b', park: 'ACAD', location: 'Shop — ACAD', timestamp: new Date().toISOString() }, { park: 'ACAD', str: '001' }, '');
+      const marked = wasoRow({ score: '2a', park: 'ACAD', location: 'Shop — ACAD', timestamp: new Date().toISOString(), repeatOf: { year: 2021, park: 'ACAD', num: 3, priority: '2b' } }, { park: 'ACAD', str: '002' }, '');
+      return { on: repeatFindingsOn, shown: row.style.display !== 'none', plain: plain[14], marked: marked[14] + ' ' + marked[15], stored: localStorage.getItem('nps_repeat_findings') };
+    });
+    await load();
+    let s = await state();
+    if (!s.on || !s.shown || s.plain !== 'No') errs.push('by default the switch is not on with the row shown and "No" written: ' + JSON.stringify(s));
+    // Off, from Settings as a person would.
+    await page.evaluate(() => showSettings());
+    await page.uncheck('#repeatOn');
+    s = await state();
+    if (s.on || s.shown || s.plain !== '' || s.stored !== 'off') errs.push('switched off, the row still shows, the WASO cell is not blank, or it was not stored: ' + JSON.stringify(s));
+    if (s.marked !== 'Yes 2021-Finding 003') errs.push('switched off, a finding already marked as a repeat lost it in the export: ' + s.marked);
+    // Editing an entry that is already a repeat shows the row, so it can be seen and cleared.
+    const edit = await page.evaluate(() => {
+      loadNpsFields({ repeatOf: { year: 2021, park: 'ACAD', num: 3, priority: '2b' } });
+      const shown = document.getElementById('repeatGroup').style.display !== 'none';
+      resetNpsFields();
+      return { shown, after: document.getElementById('repeatGroup').style.display !== 'none' };
+    });
+    if (!edit.shown || edit.after) errs.push('with the switch off, a marked entry hides its repeat, or the row stays after it: ' + JSON.stringify(edit));
+    // It survives a reload, and the row is hidden from the first paint.
+    await load();
+    s = await state();
+    if (s.on || s.shown || s.plain !== '') errs.push('after a reload the switch is back on or the row shows: ' + JSON.stringify(s));
+    // And back on.
+    await page.evaluate(() => showSettings());
+    await page.check('#repeatOn');
+    s = await state();
+    if (!s.on || !s.shown || s.plain !== 'No' || s.stored !== 'on') errs.push('switched back on, the row or "No" did not come back: ' + JSON.stringify(s));
+    await ctx.close();
+  } finally { await b.close(); }
+  if (errs.length) throw new Error(errs.join('; '));
+}
+
 // ---- run ----
 async function pool(items, n, fn) {
   const q = items.slice(); const workers = [];
@@ -709,7 +763,7 @@ async function pool(items, n, fn) {
   };
   try { await staticChecks(S); report('PASS', '-', 'static-checks'); } catch (e) { report('FAIL', '-', 'static-checks', e.message); }
   if (!S.baselines.length) report(STRICT ? 'FAIL' : 'SKIP', '-', 'update-from-earlier-releases', 'no earlier release in git history (a shallow clone needs fetch-depth: 0)');
-  const PAGE_CHECKS = { messages, 'live-backup': liveBackup };   // run without a service worker
+  const PAGE_CHECKS = { messages, 'live-backup': liveBackup, 'repeat-switch': repeatSwitch };   // run without a service worker
   const all = Object.entries(Object.assign({}, SCENARIOS, baselineScenarios(S))).concat(Object.keys(PAGE_CHECKS).map(n => [n, null])).filter(([n]) => !ONLY || ONLY.test(n));
   await Promise.all(ENGINES.map(engine => pool(all, POOL, async ([name, fn]) => {
     if (!pw[engine]) { report('FAIL', engine, name, 'no such engine'); return; }

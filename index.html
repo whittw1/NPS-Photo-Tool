@@ -1129,6 +1129,10 @@ if ('serviceWorker' in navigator) {
       </div>
     </div>
     <div style="margin:16px 0 14px;padding-top:12px;border-top:1px solid var(--border);">
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-label);margin-bottom:6px;"><input type="checkbox" id="repeatOn" onchange="setRepeatFindings(this.checked)"> &#128257; Repeat findings</label>
+      <div class="tk-sub">Mark findings as repeats of the last audit's report. Turn it off when you don't have that report: the Repeat Finding row is hidden, and the WASO sheet leaves Repeat Finding blank instead of writing "No". Repeats already marked are kept; importing a report turns it back on.</div>
+    </div>
+    <div style="margin:16px 0 14px;padding-top:12px;border-top:1px solid var(--border);">
       <label style="display:block;font-size:13px;color:var(--text-label);margin-bottom:6px;">&#9729; Live backup to SharePoint</label>
       <div class="tk-sub" style="margin-bottom:8px;">Sends each saved entry and each new photo to the audit folder while the app is open and online. The export is unchanged.</div>
       <select id="backupTarget" class="tk-field" onchange="readBackupSettings();paintBackupSettings(true);"></select>
@@ -2759,6 +2763,7 @@ function getPhotoSettings() {
 
 function showSettings() {
   if (typeof paintBackupSettings === 'function') setTimeout(paintBackupSettings, 0);
+  const rep = document.getElementById('repeatOn'); if (rep) rep.checked = repeatFindingsOn;
   const s = getPhotoSettings();
   document.getElementById('photoPreset').value   = s.preset || '1920x1080';
   document.getElementById('photoMaxW').value     = s.maxWidth;
@@ -4527,6 +4532,7 @@ const CITATION_SOURCES = ['40 CFR (EPA)', '29 CFR (OSHA)', '49 CFR (DOT)', 'Stat
 let scoreAuto       = false;  // priority came from the question, not a tap
 let descCodeAuto    = false;  // description code came from the question
 let currentRepeatOf = null;   // { year, park, num, priority, sheet, desc }
+let repeatFindingsOn = true;  // the Settings switch (setRepeatFindings)
 let auditInfo       = { team: [], coordinator: '', coordinatorTitle: '' };
 let priorAudit      = null;   // { source, importedAt, year, findings: [...] }
 let priorPickMode   = false;
@@ -4536,7 +4542,9 @@ let priorChip       = '';     // '' = all, or a park code / sheet code
 function updateNoteMode() {
   const note = document.getElementById('entryScore').value === NOTE;
   ['sheetSection', 'descCodeGroup', 'repeatGroup'].forEach(id => {
-    const el = document.getElementById(id); if (el) el.style.display = note ? 'none' : '';
+    const el = document.getElementById(id); if (!el) return;
+    // With repeat findings off the row stays hidden, unless the entry is already marked as one.
+    el.style.display = (note || (id === 'repeatGroup' && !repeatFindingsOn && !currentRepeatOf)) ? 'none' : '';
   });
 }
 function setHint(id, text) {
@@ -4704,12 +4712,32 @@ function updateRepeatDisplay() {
     el.style.color = 'var(--text)';
     btn.style.display = '';
   } else {
-    el.textContent = priorFindings().length ? 'Not a repeat of the last audit' : 'Not a repeat — import the last audit’s spreadsheet to link one';
+    el.textContent = priorFindings().length ? 'Not a repeat of the last audit'
+      : 'Not a repeat — import the last audit’s spreadsheet to link one, or turn Repeat findings off in Settings';
     el.style.color = 'var(--text-dim)';
     btn.style.display = 'none';
   }
+  updateNoteMode();   // the row's visibility follows the repeat as well as the priority
 }
 function clearRepeat() { currentRepeatOf = null; updateRepeatDisplay(); autoSaveCurrent(); }
+
+// ---- Repeat findings switch (Settings) ----
+// On by default. Off when the last audit's report is not to hand: the form hides
+// the Repeat Finding row, and the WASO sheet leaves Repeat Finding blank rather
+// than writing "No" for findings nobody could check. Nothing is cleared: repeats
+// already marked are kept, shown and exported, and the prior audit list stays.
+// Importing a report turns it back on.
+const LS_REPEAT = 'nps_repeat_findings';
+function loadRepeatSetting() {
+  try { repeatFindingsOn = localStorage.getItem(LS_REPEAT) !== 'off'; } catch (e) { repeatFindingsOn = true; }
+}
+function setRepeatFindings(on, quiet) {
+  repeatFindingsOn = !!on;
+  try { localStorage.setItem(LS_REPEAT, repeatFindingsOn ? 'on' : 'off'); } catch (e) {}
+  const box = document.getElementById('repeatOn'); if (box) box.checked = repeatFindingsOn;
+  updateRepeatDisplay();
+  if (!quiet) showToast(repeatFindingsOn ? 'Repeat findings on' : 'Repeat findings off — the WASO sheet leaves Repeat Finding blank');
+}
 // Bring entries saved under the old labels up to date, once, on load.
 function migrateSavedEntries() {
   let changed = 0, rescored = 0;
@@ -4937,8 +4965,10 @@ async function handlePriorFile(event) {
   priorAudit = parsed;
   savePriorAudit();
   renderPriorList();
-  updateRepeatDisplay();
-  showToast('Imported ' + parsed.findings.length + ' prior findings');
+  // A report to hand is what the switch waits for.
+  const wasOff = !repeatFindingsOn;
+  if (wasOff) setRepeatFindings(true, true); else updateRepeatDisplay();
+  showToast('Imported ' + parsed.findings.length + ' prior findings' + (wasOff ? ' — repeat findings are on again' : ''));
 }
 function clearPriorAudit() {
   if (!priorFindings().length) return;
@@ -5043,7 +5073,9 @@ function wasoRow(e, n, photos) {
     isFinding ? reg : '', isPos ? 'BMP-P' : (isBmp ? (reg || 'BMP') : ''),
     e.descCode || '', _sheetText(e.details),
     '', '', '', '',
-    e.repeatOf ? 'Yes' : (pri && isFinding ? 'No' : ''), e.repeatOf ? repeatCitation(e.repeatOf) : '',
+    // With repeat findings off nobody checked against the last audit, so an
+    // unmarked finding is left blank for later rather than called "No".
+    e.repeatOf ? 'Yes' : (pri && isFinding && repeatFindingsOn ? 'No' : ''), e.repeatOf ? repeatCitation(e.repeatOf) : '',
     '', '', '',
     photos || '',
   ];
@@ -5104,7 +5136,8 @@ function addAuditSummarySheet(wb, entries, numbers, tankExport, siteExport) {
   plain(['Exported', new Date().toLocaleString()]);
   plain(['Audit team', auditInfo.team.map(t => t.name + (t.org ? ' (' + t.org + ')' : '')).join('; ') || '—']);
   plain(['NPS regional coordinator', [auditInfo.coordinator, auditInfo.coordinatorTitle].filter(Boolean).join(', ') || '—']);
-  plain(['Prior audit', priorAudit ? priorAudit.year + ' — ' + priorFindings().length + ' findings (' + (priorAudit.source || '') + ')' : '—']);
+  plain(['Prior audit', !repeatFindingsOn ? 'Not checked — repeat findings turned off'
+    : priorAudit ? priorAudit.year + ' — ' + priorFindings().length + ' findings (' + (priorAudit.source || '') + ')' : '—']);
   ws.addRow([]);
   const parks = [...new Set(entries.map(entryParkCode))].sort();
   const head = ws.addRow(['Park', 'Park name', 'Site visit', 'Locations visited', ...PRIORITIES.map(p => 'Priority ' + p), 'Total findings', 'Notes', 'Repeats', ...CITATION_SOURCES]);
@@ -5116,8 +5149,10 @@ function addAuditSummarySheet(wb, entries, numbers, tankExport, siteExport) {
     const finds = es.filter(e => !isNote(e));
     finds.forEach(e => { src[citationSource(e)]++; });
     const locs = [...new Set(es.map(entryLocationName).filter(Boolean))].sort();
+    // Repeats: blank when nobody checked (switch off) and none were marked, not 0.
+    const reps = finds.filter(e => e.repeatOf).length;
     const r = ws.addRow([park, parkNameOf(park), dateSpan(es), locs.join('; '), ...PRIORITIES.map(p => pc[p]), finds.length,
-      es.length - finds.length, finds.filter(e => e.repeatOf).length, ...CITATION_SOURCES.map(s => src[s])]);
+      es.length - finds.length, (repeatFindingsOn || reps) ? reps : '', ...CITATION_SOURCES.map(s => src[s])]);
     r.eachCell({ includeEmpty: true }, (c, col) => {
       c.font = { name: 'Arial', size: 10 }; c.border = TANK_BORDER;
       c.alignment = { horizontal: col <= 4 ? 'left' : 'center', vertical: 'top', wrapText: true };
@@ -5139,13 +5174,15 @@ function addAuditSummarySheet(wb, entries, numbers, tankExport, siteExport) {
 
 loadAuditInfo();
 loadPriorAudit();
+loadRepeatSetting();
+updateRepeatDisplay();   // the Repeat Finding row as the switch leaves it; a restored entry repaints it
 
 // ---- Version stamp (NPS only) ----
 // APP_VERSION is the number after "-v" in sw.js's CACHE_NAME; bump both on
 // every release. The bottom bar shows it, and while a newer service worker
 // is still installing (the page is fresh, the cache is last release's) it
 // says so and settles once the new worker takes control.
-const APP_VERSION = '4.12';
+const APP_VERSION = '4.13';
 let _versionTries = 0;
 // '1.10' sorts after '1.9': compare each dotted part as a number.
 function versionCompare(a, b) {
