@@ -218,7 +218,16 @@ emulated Static Web App, the HTTP-cache clearing and the scenarios. To adapt it:
 `needs: test`, as in NPS's `.github/workflows/azure-static-web-apps.yml`. It
 checks out with `fetch-depth: 0`.
 
-## 12. Docs
+## 12. Locations without a map position (NPS v4.15)
+
+NPS now carries a few locations with no `lat`/`lng` (places no map service
+lists). Copy `hasPosition()` and the NPS versions of `getLocationDisplayList()`,
+`autoSuggestLocation()` and `autoDetectForest()`. Every USFS location has a
+position, so nothing changes in USFS; the copy keeps the shared code identical.
+The data rules (`AREAS`, `EXTRA_LOCATIONS` in `build_locations.js`) are
+NPS-only.
+
+## 13. Docs
 
 - **`ARCHITECTURE.md`.** Bring the library section in line with the steps
   above; USFS's copy still names the old files and says "restart the app".

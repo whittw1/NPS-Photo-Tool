@@ -1484,6 +1484,7 @@ function autoDetectForest() {
   let bestDist = Infinity, bestForest = null;
   for (const [fname, locs] of Object.entries(forestData)) {
     for (const l of locs) {
+      if (!hasPosition(l)) continue;
       const d = haversineMi(currentGPS.latitude, currentGPS.longitude, l.lat, l.lng);
       if (d < bestDist) { bestDist = d; bestForest = fname; }
     }
@@ -1586,21 +1587,28 @@ function haversineMi(lat1, lng1, lat2, lng2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+// A location with no map position (a place added by hand to the park data) has
+// no distance: it is listed after the measured ones and never suggested by GPS.
+function hasPosition(l) {
+  return !!l && Number.isFinite(l.lat) && Number.isFinite(l.lng);
+}
+
 function getLocationDisplayList() {
   if (selectedForest && forestData[selectedForest]) {
     const locs = forestData[selectedForest];
     let items = locs.map(l => ({
       name: l.n + (l.d ? ' — ' + l.d : ''),
       type: l.t,
-      dist: (currentGPS ? haversineMi(currentGPS.latitude, currentGPS.longitude, l.lat, l.lng) : null)
+      dist: (currentGPS && hasPosition(l) ? haversineMi(currentGPS.latitude, currentGPS.longitude, l.lat, l.lng) : null)
     }));
     // Sort by distance if GPS available, else alphabetical
     if (currentGPS) {
-      items.sort((a, b) => a.dist - b.dist);
+      items.sort((a, b) => (a.dist === null) !== (b.dist === null) ? (a.dist === null ? 1 : -1)
+        : a.dist === null ? a.name.localeCompare(b.name) : a.dist - b.dist);
       // Apply radius filter
       if (locationRadius === 'nearby') {
-        const nearby = items.filter(i => i.dist <= NEARBY_MILES);
-        if (nearby.length > 0) return nearby;
+        const nearby = items.filter(i => i.dist !== null && i.dist <= NEARBY_MILES);
+        if (nearby.length > 0) return nearby.concat(items.filter(i => i.dist === null));
         // If nothing within radius, show all with a note
       }
     } else {
@@ -1663,6 +1671,7 @@ function autoSuggestLocation() {
   const locs = forestData[selectedForest];
   let bestDist = Infinity, bestLoc = null;
   for (const l of locs) {
+    if (!hasPosition(l)) continue;
     const d = haversineMi(currentGPS.latitude, currentGPS.longitude, l.lat, l.lng);
     if (d < bestDist) { bestDist = d; bestLoc = l; }
   }
@@ -5192,7 +5201,7 @@ updateRepeatDisplay();   // the Repeat Finding row as the switch leaves it; a re
 // every release. The bottom bar shows it, and while a newer service worker
 // is still installing (the page is fresh, the cache is last release's) it
 // says so and settles once the new worker takes control.
-const APP_VERSION = '4.14';
+const APP_VERSION = '4.15';
 let _versionTries = 0;
 // '1.10' sorts after '1.9': compare each dotted part as a number.
 function versionCompare(a, b) {

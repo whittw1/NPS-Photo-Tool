@@ -797,6 +797,84 @@ async function priorPicker(engine, srv, S) {
   if (errs.length) throw new Error(errs.join('; '));
 }
 
+// ---- locations: area names and places with no map position ----
+// The Statue of Liberty data names every place by its island and carries places
+// no NPS service gives a position. A search for "ellis" finds every Ellis Island
+// place. With a GPS fix the measured places come first, nearest first, and the
+// ones with no position follow (in the Nearby list too) with no distance shown;
+// GPS never suggests one of them; far from the park, the list shows everything.
+async function locations(engine, srv, S) {
+  srv.st.site = site(S.current);
+  const b = await pw[engine].launch();
+  const errs = [];
+  try {
+    const ctx = await b.newContext({ serviceWorkers: 'block' });
+    const page = await ctx.newPage();
+    page.on('dialog', d => d.accept());
+    await page.goto(srv.base + '/index.html', { waitUntil: 'load' });
+    await page.waitForFunction(() => typeof forestData !== 'undefined' && Object.keys(forestData).length > 0, null, { timeout: 30000 });
+    const r = await page.evaluate(() => {
+      const PARK = 'Statue of Liberty National Monument';
+      const locs = forestData[PARK] || [];
+      const inBox = (l, s, w, n, e) => hasPosition(l) && l.lat >= s && l.lat <= n && l.lng >= w && l.lng <= e;
+      const noPosition = locs.filter(l => !hasPosition(l)).map(l => l.n);
+      const out = {
+        total: locs.length, noPosition,
+        ellisInData: locs.filter(l => /ellis/i.test(l.n)).length,
+        ellisUnnamed: locs.filter(l => inBox(l, 40.6955, -74.0440, 40.7020, -74.0360) && !/ellis island/i.test(l.n)).map(l => l.n),
+        libertyUnnamed: locs.filter(l => inBox(l, 40.6875, -74.0480, 40.6915, -74.0420) && !/liberty island/i.test(l.n)).map(l => l.n),
+        halfPositions: Object.values(forestData).flat().filter(l => ('lat' in l) !== ('lng' in l)).length,
+      };
+      // The picker as the List button opens it, with the search typed in.
+      selectedForest = PARK;
+      const listed = search => {
+        showLocationPicker();
+        document.getElementById('locationPickerSearch').value = search || '';
+        filterLocationPicker();
+        const rows = [...document.querySelectorAll('#locationPickerList .loc-item')].map(e => e.textContent);
+        closeLocationPicker();
+        return rows;
+      };
+      const measured = t => /^(< 0\.1|\d+\.\d) mi/.test(t);   // the distance comes first in a row
+      currentGPS = null;
+      out.ellisNoGps = listed('ellis').length;
+      currentGPS = { latitude: 40.69911, longitude: -74.03955, accuracy: 5 };   // at the Main Building on Ellis Island
+      locationRadius = 'nearby';
+      const rows = listed('');
+      out.nearbyCount = rows.length; out.first = rows[0]; out.nan = rows.filter(t => /NaN/.test(t)).length;
+      const cut = rows.findIndex(t => !measured(t));
+      out.unmeasuredInNearby = cut < 0 ? 0 : rows.length - cut;
+      out.measuredAfterUnmeasured = cut < 0 ? 0 : rows.slice(cut).filter(measured).length;
+      out.grounds = listed('grounds shop');
+      // The All list with the same fix: sorted, not just split, the same way.
+      locationRadius = 'all';
+      const all = listed('');
+      const cutAll = all.findIndex(t => !measured(t));
+      out.allUnmeasuredAtEnd = cutAll >= 0 && all.length - cutAll === noPosition.length && !all.slice(cutAll).some(measured);
+      locationRadius = 'nearby';
+      document.getElementById('siteName').value = '';
+      autoSuggestLocation();
+      out.suggested = document.getElementById('siteName').value;
+      currentGPS = { latitude: 44.35, longitude: -68.21, accuracy: 5 };          // in Maine, far from the park
+      out.farCount = listed('').length;
+      return out;
+    });
+    if (r.ellisUnnamed.length || r.libertyUnnamed.length) errs.push('places on the islands whose names do not say which: ' + JSON.stringify([r.ellisUnnamed, r.libertyUnnamed]));
+    if (r.ellisInData < 60 || r.ellisNoGps !== r.ellisInData) errs.push(`a search for "ellis" lists ${r.ellisNoGps} of the ${r.ellisInData} Ellis Island places`);
+    if (!r.noPosition.includes('Ellis Island - Grounds Shop') || !r.noPosition.includes('Liberty Island - Grounds Shop')) errs.push('the places with no position are missing: ' + JSON.stringify(r.noPosition));
+    if (r.halfPositions) errs.push(r.halfPositions + ' locations carry a latitude without a longitude, or the reverse');
+    if (r.nan) errs.push(r.nan + ' rows show NaN for a distance');
+    if (!/^(< 0\.1|\d+\.\d) mi/.test(r.first || '') || !/Ellis Island/.test(r.first)) errs.push('with a fix on Ellis Island the nearest row is not an Ellis Island place with a distance: ' + r.first);
+    if (r.unmeasuredInNearby !== r.noPosition.length || r.measuredAfterUnmeasured) errs.push(`the Nearby list holds ${r.unmeasuredInNearby} of the ${r.noPosition.length} places with no position, not all after the measured ones (${r.measuredAfterUnmeasured} out of order)`);
+    if (r.grounds.length !== 2) errs.push('with a GPS fix, a search for "grounds shop" does not list both islands\' shops: ' + JSON.stringify(r.grounds));
+    if (!r.allUnmeasuredAtEnd) errs.push('in the All list with a GPS fix, the places with no position are not all after the measured ones');
+    if (!/^Ellis Island - /.test(r.suggested) || r.noPosition.some(n => r.suggested.startsWith(n + ' '))) errs.push('GPS suggested a place with no position, or not an Ellis Island one: ' + r.suggested);
+    if (r.farCount !== r.total) errs.push(`far from the park the list shows ${r.farCount} of ${r.total} places`);
+    await ctx.close();
+  } finally { await b.close(); }
+  if (errs.length) throw new Error(errs.join('; '));
+}
+
 // ---- run ----
 async function pool(items, n, fn) {
   const q = items.slice(); const workers = [];
@@ -815,7 +893,7 @@ async function pool(items, n, fn) {
   };
   try { await staticChecks(S); report('PASS', '-', 'static-checks'); } catch (e) { report('FAIL', '-', 'static-checks', e.message); }
   if (!S.baselines.length) report(STRICT ? 'FAIL' : 'SKIP', '-', 'update-from-earlier-releases', 'no earlier release in git history (a shallow clone needs fetch-depth: 0)');
-  const PAGE_CHECKS = { messages, 'live-backup': liveBackup, 'repeat-switch': repeatSwitch, 'prior-picker': priorPicker };   // run without a service worker
+  const PAGE_CHECKS = { messages, 'live-backup': liveBackup, 'repeat-switch': repeatSwitch, 'prior-picker': priorPicker, locations };   // run without a service worker
   const all = Object.entries(Object.assign({}, SCENARIOS, baselineScenarios(S))).concat(Object.keys(PAGE_CHECKS).map(n => [n, null])).filter(([n]) => !ONLY || ONLY.test(n));
   await Promise.all(ENGINES.map(engine => pool(all, POOL, async ([name, fn]) => {
     if (!pw[engine]) { report('FAIL', engine, name, 'no such engine'); return; }

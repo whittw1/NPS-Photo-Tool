@@ -19,7 +19,9 @@
  *        centroids; decommissioned / excess / inactive buildings dropped).
  *
  * Each location: n = name, t = type, d = park alpha code (e.g. "YELL"),
- * lat/lng = WGS84 rounded to 6 decimals. The app shows "n — d" and the
+ * lat/lng = WGS84 rounded to 6 decimals — absent for the few places added by
+ * hand (EXTRA_LOCATIONS), which no service gives a position. AREAS puts an
+ * area in front of names inside it ("Ellis Island - …"). The app shows "n — d" and the
  * export filename becomes MMDDYY_<n>_<d>_NNNN.jpg. A park unit with no mapped
  * facilities gets its boundary centroid as a single "Park Unit" location so
  * every unit stays selectable / GPS-detectable.
@@ -61,6 +63,34 @@ const REGION_LABELS = {
 const OTHER_REGION = 'OTH — Other / Unassigned';
 
 const PAGE = 2000; // maxRecordCount on all three services
+
+// Named areas inside a park, by bounding box. A location inside one gets the
+// area in front of its name ("Ellis Island - Powerhouse - Island 1"), unless the
+// name already says it, so a search for the area finds every place in it and
+// the report's Location column says where each one is. The Statue of Liberty
+// unit is two islands: NPS files both under STLI, and most Ellis Island
+// building names never say "Ellis".
+const AREAS = {
+  STLI: [
+    { name: 'Ellis Island',   south: 40.6955, west: -74.0440, north: 40.7020, east: -74.0360 },
+    { name: 'Liberty Island', south: 40.6875, west: -74.0480, north: 40.6915, east: -74.0420 },
+  ],
+};
+// Places auditors work in that no NPS map service lists, so nothing gives their
+// position. They carry no lat/lng: the app lists them (after the measured ones
+// once there is a GPS fix) and never suggests them from GPS. Names are as they
+// go into the report, area included.
+const EXTRA_TYPE = 'Audit location';
+const EXTRA_LOCATIONS = {
+  STLI: [
+    'Ellis Island - Carpentry Shop', 'Ellis Island - Concessionaire Storage Area', 'Ellis Island - Energy Plant',
+    'Ellis Island - Generator Building', 'Ellis Island - Grounds Shop', 'Ellis Island - Maintenance Shop',
+    'Ellis Island - Oil Storage Building', 'Ellis Island - Tank Farm',
+    'Liberty Island - Boiler Room', 'Liberty Island - Electrical Room', 'Liberty Island - Flammable Storage Building',
+    'Liberty Island - Grounds Shop', 'Liberty Island - Maintenance Shop', 'Liberty Island - Power House',
+    'Liberty Island - Tank Storage Building',
+  ],
+};
 
 // POI types that are not audit-relevant "locations" (normalized: lowercase,
 // single-spaced). Anything not listed here is kept as long as it has a name.
@@ -309,8 +339,14 @@ function patchRegionMap(map) {
   }
   console.log(`  ${stats.centroidOnly} units had no mapped facilities — added their boundary centroid`);
 
-  // ---- 5. Dedupe + sort (same rule as the USFS build) ----------------------
+  // ---- 5. Areas, dedupe, places with no position, sort ---------------------
+  let areaNamed = 0, extras = 0;
   for (const p of Object.keys(parks)) {
+    for (const loc of parks[p]) {
+      const area = (AREAS[loc.d] || []).find(a => loc.lat >= a.south && loc.lat <= a.north && loc.lng >= a.west && loc.lng <= a.east);
+      if (area && !loc.n.toLowerCase().includes(area.name.toLowerCase())) { loc.n = area.name + ' - ' + loc.n; areaNamed++; }
+    }
+    // Same rule as the USFS build.
     const seen = new Set();
     parks[p] = parks[p].filter(loc => {
       const key = `${loc.n}|${loc.lat.toFixed(3)}|${loc.lng.toFixed(3)}`;
@@ -318,8 +354,17 @@ function patchRegionMap(map) {
       seen.add(key);
       return true;
     });
+    const code = parks[p][0] && parks[p][0].d;
+    for (const n of EXTRA_LOCATIONS[code] || []) {
+      if (parks[p].some(loc => loc.n === n)) continue;
+      parks[p].push({ n, t: EXTRA_TYPE, d: code });
+      extras++;
+    }
     parks[p].sort((a, b) => a.n.localeCompare(b.n));
   }
+  for (const code of Object.keys(EXTRA_LOCATIONS))
+    if (!Object.values(parks).some(locs => locs[0] && locs[0].d === code)) console.warn(`  EXTRA_LOCATIONS: no park with code ${code}`);
+  console.log(`  ${areaNamed} locations named by area, ${extras} places with no position added`);
 
   // ---- 6. Region map ---------------------------------------------------------
   const byRegion = {};
