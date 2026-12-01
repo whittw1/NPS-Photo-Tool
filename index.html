@@ -4854,10 +4854,20 @@ function showPriorAudit() {
   renderPriorList();
   document.getElementById('priorOverlay').style.display = 'flex';
 }
+// Opened from an entry, the list is filtered to the entry's park — unless the
+// report files some findings under a park this app's location list doesn't
+// have, or under none. A Statue of Liberty report files Ellis Island findings
+// under ELIS, while the app files all of Ellis Island under STLI: filtered to
+// STLI those findings were hidden, and searching for one said none matched,
+// because the search looks only inside the filter. Such a report opens on All.
+function priorHasUnknownPark() {
+  const known = new Set(Object.values(forestData || {}).map(locs => locs && locs[0] && locs[0].d).filter(Boolean));
+  return priorFindings().some(f => !f.park || !known.has(f.park));
+}
 function showPriorPicker() {
   priorPickMode = true;
   priorChip = currentParkCode(document.getElementById('siteName').value.trim()) || '';
-  if (priorChip && !priorFindings().some(f => f.park === priorChip)) priorChip = '';
+  if (priorChip && (!priorFindings().some(f => f.park === priorChip) || priorHasUnknownPark())) priorChip = '';
   document.getElementById('priorTitle').innerHTML = '&#128257; Repeat of which finding?';
   document.getElementById('priorSearch').value = '';
   renderPriorList();
@@ -5182,7 +5192,7 @@ updateRepeatDisplay();   // the Repeat Finding row as the switch leaves it; a re
 // every release. The bottom bar shows it, and while a newer service worker
 // is still installing (the page is fresh, the cache is last release's) it
 // says so and settles once the new worker takes control.
-const APP_VERSION = '4.13';
+const APP_VERSION = '4.14';
 let _versionTries = 0;
 // '1.10' sorts after '1.9': compare each dotted part as a number.
 function versionCompare(a, b) {

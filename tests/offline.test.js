@@ -745,6 +745,58 @@ async function repeatSwitch(engine, srv, S) {
   if (errs.length) throw new Error(errs.join('; '));
 }
 
+// ---- the prior-audit picker: which findings it opens on ----
+// Opened from an entry, the list is filtered to the entry's park — unless the
+// report has findings under a park the app doesn't have (Ellis Island's ELIS,
+// which the app files under STLI) or under none: then it opens on All, so such
+// a finding is listed and a search finds it. Synthetic WASO workbooks go
+// through the real import.
+async function priorPicker(engine, srv, S) {
+  srv.st.site = site(S.current);
+  const b = await pw[engine].launch();
+  const errs = [];
+  try {
+    const ctx = await b.newContext({ serviceWorkers: 'block' });
+    const page = await ctx.newPage();
+    page.on('dialog', d => d.accept());
+    await page.goto(srv.base + '/index.html', { waitUntil: 'load' });
+    await page.waitForFunction(() => typeof tgLoaded !== 'undefined' && tgLoaded && Object.keys(forestData).length > 0 && typeof ExcelJS !== 'undefined', null, { timeout: 30000 });
+    const r = await page.evaluate(async () => {
+      const report = async parks => {
+        const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Audit Report');
+        ws.addRow(['Park', 'Finding Number', 'Audit Date', 'Priority', 'NPS EnviroCheck Sheet', 'Location', 'Finding Description']);
+        parks.forEach((p, i) => ws.addRow([p, i + 1, new Date(Date.UTC(2021, 10, 16)), '2b', 'Fuel Storage Management', 'Shop ' + (i + 1),
+          'Test finding ' + (i + 1) + (p === 'ELIS' ? ' breakaway' : '')]));
+        await handlePriorFile({ target: { files: [new File([await wb.xlsx.writeBuffer()], 'report.xlsx')] } });
+      };
+      const listed = () => [...document.querySelectorAll('#priorList .tg-item .tg-item-code')]
+        .map(e => +e.textContent.replace(/^\d{4}-Finding 0*/, '')).sort((a, c) => a - c).join(',');
+      const open = search => {
+        showPriorPicker();
+        if (search) { document.getElementById('priorSearch').value = search; renderPriorList(); }
+        const o = { chip: priorChip || 'All', listed: listed() };
+        closePriorAudit();
+        return o;
+      };
+      selectedForest = 'Statue of Liberty National Monument';      // the app files every location there, Ellis Island's too, as STLI
+      const out = {};
+      await report(['STLI', 'STLI/ELIS', 'ELIS']);
+      out.withElis = open(); out.withElisSearch = open('breakaway');
+      await report(['STLI', 'ACAD', 'STLI']);                       // every park one the app has: filtered as before
+      out.allKnown = open();
+      await report(['STLI', '', 'STLI']);                           // a finding under no park
+      out.blankPark = open();
+      return out;
+    });
+    if (r.withElis.chip !== 'All' || r.withElis.listed !== '1,2,3') errs.push('a report with ELIS findings did not open on All with every finding: ' + JSON.stringify(r.withElis));
+    if (r.withElisSearch.listed !== '3') errs.push('from an STLI entry, a search did not find the ELIS finding: ' + JSON.stringify(r.withElisSearch));
+    if (r.allKnown.chip !== 'STLI' || r.allKnown.listed !== '1,3') errs.push("a report whose parks the app all has no longer opens on the entry's park: " + JSON.stringify(r.allKnown));
+    if (r.blankPark.chip !== 'All' || r.blankPark.listed !== '1,2,3') errs.push('a report with a finding under no park did not open on All: ' + JSON.stringify(r.blankPark));
+    await ctx.close();
+  } finally { await b.close(); }
+  if (errs.length) throw new Error(errs.join('; '));
+}
+
 // ---- run ----
 async function pool(items, n, fn) {
   const q = items.slice(); const workers = [];
@@ -763,7 +815,7 @@ async function pool(items, n, fn) {
   };
   try { await staticChecks(S); report('PASS', '-', 'static-checks'); } catch (e) { report('FAIL', '-', 'static-checks', e.message); }
   if (!S.baselines.length) report(STRICT ? 'FAIL' : 'SKIP', '-', 'update-from-earlier-releases', 'no earlier release in git history (a shallow clone needs fetch-depth: 0)');
-  const PAGE_CHECKS = { messages, 'live-backup': liveBackup, 'repeat-switch': repeatSwitch };   // run without a service worker
+  const PAGE_CHECKS = { messages, 'live-backup': liveBackup, 'repeat-switch': repeatSwitch, 'prior-picker': priorPicker };   // run without a service worker
   const all = Object.entries(Object.assign({}, SCENARIOS, baselineScenarios(S))).concat(Object.keys(PAGE_CHECKS).map(n => [n, null])).filter(([n]) => !ONLY || ONLY.test(n));
   await Promise.all(ENGINES.map(engine => pool(all, POOL, async ([name, fn]) => {
     if (!pw[engine]) { report('FAIL', engine, name, 'no such engine'); return; }
