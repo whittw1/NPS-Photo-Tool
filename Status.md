@@ -29,7 +29,7 @@ Two exports share the same date filter and missing-photo guard:
 - Region → Park → Location picker over 449 park units / 43,041 locations, GPS Nearby filtering, park auto-detect, nearest-location auto-suggest
 - EnviroCheck question search: 810 questions from the 17 federal sheets, sheet filter chips, synonym matching, phrase ranking hints, recent picks, priority (P1–P4) shown on every result; picking a question sets the sheet and suggests priority + description code
 - Priority scoring 1 / 2a / 2b / 3 / 4 / P (required to save; red / orange / green like the report legend), plus **Note** for a general observation that is not a finding (no sheet or code; its own Field Notes sheet and a notes block in the Word log), the ten WASO description codes, park code on every entry
-- Prior-audit import (WASO findings `.xlsx`), browse by park and sheet, mark an entry as a repeat (auto-bump 2b → 2a), repeat citation in the export
+- Prior-audit import (WASO findings `.xlsx`), browse by park and sheet, mark an entry as a repeat (auto-bump 2b → 2a), repeat citation in the export; a **repeat hint** suggests likely repeats by citation and location (v4.16–v4.18), and a **Repeat findings** switch in Settings for audits without the last report (v4.13)
 - Photo capture/import with configurable compression, unlimited slots, verified three-tier durable storage, integrity badge
 - ZIP export (photos + CSV + workbook with Audit Summary and per-park WASO Audit Report sheets) and per-park Word photo log, both date-filtered and both blocked on missing photos
 - **SPCC tank check:** import the park's Tables 1-3 Word file straight into the app, then mark each tank Confirmed / Discrepancy / Not found with corrections, notes and photos, add containers found on site, and promote a problem to a finding by hand. Exports as an SPCC Tank Check sheet with photo numbers continuing the ZIP's own sequence
@@ -51,6 +51,7 @@ Two exports share the same date filter and missing-photo guard:
 - **Citation source buckets** in the Audit Summary put NFPA and state statutes under "State / local / other"; the report's dashboard may want NFPA elsewhere.
 - **Question code format** was chosen here, not given: questions are numbered `<SHEET>.<NN>` (e.g. `UO.05`, `SPCC.02`, `HW.01`) following each sheet's own question numbering.
 - The EnviroCheck sheets are the **2017 federal editions** only. There are no state supplements in the set, and the sheets do not cover NPS-specific policy (for example bear-resistant containers), so those searches find nothing.
+- **Statue of Liberty:** places carry their island ("Ellis Island - …", "Liberty Island - …") since v4.15; entries saved before then keep their old names, so re-pick those. Photo names drop the island for the 16 names containing "/" (the older photo-name rule splits on it).
 - Midwest-region NPS GIS data is largely unnamed; about 1,000 locations carry synthesized names like `Campground (unnamed)`. The NPS Data API (free key) could backfill named facilities.
 - The Word report embeds photos through docx 8.2.2, which names every embedded image `.png` regardless of format. Word reads the JPEG bytes correctly (the DLA tool has shipped this for months), but a future docx upgrade should be checked against Word.
 - TestFlight pipeline when the web app has proven itself.
