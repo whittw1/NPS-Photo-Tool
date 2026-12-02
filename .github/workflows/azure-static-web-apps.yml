@@ -8,12 +8,22 @@ on:
     types: [opened, synchronize, reopened, closed]
     branches:
       - main
+  # A manual run (Actions → Azure Static Web Apps CI/CD → Run workflow). With
+  # skip_tests it deploys without the Offline tests job: only for when GitHub
+  # has no macOS runner to give ("capacity constraints") and the same tests have
+  # passed locally on a Mac. Pushes always run the tests first.
+  workflow_dispatch:
+    inputs:
+      skip_tests:
+        description: "Deploy without the Offline tests job (only when they passed locally and GitHub has no macOS runner)"
+        type: boolean
+        default: false
 
 jobs:
   # The offline-export tests (tests/offline.test.js) run first; the site is only
   # deployed when they pass, so a failure leaves the previous release live.
   test:
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'closed')
+    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'closed') || (github.event_name == 'workflow_dispatch' && !inputs.skip_tests)
     # macOS: its WebKit is Apple's, the one an iPad runs. Linux's WebKit build
     # fails these service-worker scenarios now and then with cache-storage
     # "Internal error"s that Apple's never shows (the repeat workflow can still
@@ -39,7 +49,9 @@ jobs:
 
   build_and_deploy:
     needs: test
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'closed')
+    # always() so a skipped test job (a manual skip_tests run) does not skip this;
+    # otherwise it deploys only when the tests passed.
+    if: always() && (needs.test.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.skip_tests && needs.test.result == 'skipped')) && (github.event_name != 'pull_request' || github.event.action != 'closed')
     runs-on: ubuntu-latest
     name: Build and Deploy
     steps:
