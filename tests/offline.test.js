@@ -1069,6 +1069,7 @@ async function savedFilter(engine, srv, S) {
 // Findings and notes together, grouped by location A–Z; in each location the
 // findings first, under a red FINDING ### tag numbered as in the workbook, then
 // the notes under a grey NOTE tag. A findings-only export gets the file too.
+// The Word Report carries the same tags, in its own finding-number order.
 async function notesFindingsWord(engine, srv, S) {
   srv.st.site = site(S.current);
   const b = await pw[engine].launch();
@@ -1108,8 +1109,17 @@ async function notesFindingsWord(engine, srv, S) {
         note('n3', MU, details[4], 12),
       ]);
       mixed.seq = (mixed.paras || []).filter(p => /^(Liberty Island - |FINDING|NOTE\b)/.test(p) || details.includes(p)).map(p => p.replace(/\s{2,}.*/, ''));
+      // The Word Report from the same five entries.
+      const got = {}; window.shareOrDownload = async (blob, name) => { got[name] = blob; return true; };
+      await generateWordReport();
+      const logName = Object.keys(got).find(n => /^NPS_Photo_Log_.*\.docx$/.test(n));
+      const logXml = logName ? await (await JSZip.loadAsync(await got[logName].arrayBuffer())).file('word/document.xml').async('string') : '';
+      const logParas = logXml.split('</w:p>').map(p => p.replace(/<[^>]+>/g, '').replace(/\u00a0/g, ' ').trim()).filter(Boolean);
+      const report = { name: logName || '', red: (logXml.match(/w:fill="A4161A"/g) || []).length, grey: (logXml.match(/w:fill="D5DAE0"/g) || []).length,
+        seq: logParas.filter(p => /^(Liberty Island - |FINDING|NOTE\b)/.test(p)).map(p => p.replace(/\s{2,}.*/, '')),
+        bars: (logXml.match(/<w:left w:val="single" w:color="(A4161A|9AA3AD)"/g) || []).length };
       const only = await run([finding('f3', PH, '2b', details[0], 10)]);
-      return { mixed, only: { names: only.names, tags: (only.paras || []).filter(p => /^(FINDING|NOTE)\b/.test(p)).map(p => p.replace(/\s{2,}.*/, '')), toast: only.toast } };
+      return { mixed, report, only: { names: only.names, tags: (only.paras || []).filter(p => /^(FINDING|NOTE)\b/.test(p)).map(p => p.replace(/\s{2,}.*/, '')), toast: only.toast } };
     });
     const m = r.mixed;
     const want = ['Liberty Island - Dock', 'NOTE', 'Offload manifold',
@@ -1124,6 +1134,14 @@ async function notesFindingsWord(engine, srv, S) {
       if (!m.paras.some(p => /^NOTE\s+Observation only — not a finding/.test(p))) errs.push('a note tag does not say it is not a finding');
       const rowOf = d => (m.csv.split('\n').find(l => l.includes(d)) || '');
       if (!rowOf('Battery backup').includes('"001"') && !rowOf('Battery backup').includes(',001,')) errs.push('the Word file\'s FINDING 001 is not finding 001 in the CSV: ' + rowOf('Battery backup'));
+    }
+    const rp = r.report, rpWant = ['FINDING 001', 'Liberty Island - Museum', 'FINDING 002', 'Liberty Island - Power House',
+      'NOTE', 'Liberty Island - Dock', 'NOTE', 'Liberty Island - Museum', 'NOTE', 'Liberty Island - Power House'];
+    if (!rp.name) errs.push('no Word Report was built');
+    else {
+      if (JSON.stringify(rp.seq) !== JSON.stringify(rpWant)) errs.push('Word Report order or tags: ' + JSON.stringify(rp.seq));
+      if (rp.red !== 2 || rp.grey !== 3) errs.push(`Word Report tag colours: ${rp.red} red FINDING tags, ${rp.grey} grey NOTE tags (want 2 and 3)`);
+      if (rp.bars < 10) errs.push(`Word Report: only ${rp.bars} entry paragraphs carry the side bar (want the tag and location line of all 5 entries at least)`);
     }
     if (!r.only.names.some(n => /^NPS_Notes_and_Findings_\d+\.docx$/.test(n)) || JSON.stringify(r.only.tags) !== '["FINDING 001"]')
       errs.push('a findings-only export: ' + JSON.stringify(r.only));
