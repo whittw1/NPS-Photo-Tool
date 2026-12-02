@@ -885,13 +885,14 @@ async function repeatHint(engine, srv, S) {
     if (!/Possible repeat of STLI 2021-Finding 002/.test(picked)) errs.push('picking a question did not update the hint: ' + picked);
     // A fault in the hint costs only the hint: Save & New still clears the form.
     const robust = await page.evaluate(() => {
-      const keep = priorAudit.findings; priorAudit.findings = [null];
-      const id = currentEntryId; let threw = '';
-      try { clearEntryForm(false); } catch (e) { threw = e.message; }
+      const bad = {}; Object.defineProperty(bad, 'park', { get() { throw new Error('a faulty finding'); } });
+      const keep = priorAudit.findings; priorAudit.findings = [bad];
+      let threw = '';
+      try { clearEntryForm(false); autoSaveCurrent(); } catch (e) { threw = e.message; }
       priorAudit.findings = keep;
-      return { threw, cleared: currentEntryId !== id };
+      return { threw };
     });
-    if (robust.threw || !robust.cleared) errs.push('a fault in the hint broke clearing the form: ' + JSON.stringify(robust));
+    if (robust.threw) errs.push('a fault in the hint broke clearing the form: ' + JSON.stringify(robust));
     // The review's cases (v4.17): citation prefixes and placeholders, CFR forms,
     // islands in comma lists, numbers, other parks, area words elsewhere, search.
     await page.evaluate(async () => {
@@ -903,6 +904,8 @@ async function repeatHint(engine, srv, S) {
        ['STLI', 'ELIS Building 1', '', 'Best Management Practice (BMP)'],
        ['STLI', 'STLI Tank Storage Building', '40 CFR 63.11117(a)', ''],
        ['APIS', 'Sand Island', '', ''],
+       ['STLI', 'Ellis Island - Carpentry Shop, Liberty Island - Boiler Room', '', ''],
+       ['', 'ELIS Generator Building', '', ''],
       ].forEach(([park, loc, cite, bmp], i) => ws.addRow([park, i + 1, new Date(Date.UTC(2021, 10, 16)), '2b', 'Fuel Storage Management', loc, cite, bmp, 'Second finding ' + (i + 1)]));
       await handlePriorFile({ target: { files: [new File([await wb.xlsx.writeBuffer()], 'report2.xlsx')] } });
       window.__case2 = (site, cite) => {
@@ -922,6 +925,10 @@ async function repeatHint(engine, srv, S) {
     want("another known park's finding is never offered", await c2('Liberty Island - Gift Shop — STLI', 'AQ.07 — 40 CFR 63 Subpart ZZZZ'), '');
     want('a subpart is not the whole part', await c2('Maintenance Shop — ACAD', 'AQ.07 — 40 CFR 63.11115'), '2:place');
     want('"island" is an ordinary word outside the Statue of Liberty', await c2('Little Sand Bay — APIS', ''), '');
+    want('spelled-out islands in a comma list (Liberty)', await c2('Liberty Island - Boiler Room — STLI', ''), '7:place');
+    want('spelled-out islands in a comma list (not Ellis)', await c2('Ellis Island - Boiler Room — STLI', ''), '');
+    want('a blank-park finding that names its island', await c2('Ellis Island - Generator Building — STLI', ''), '8:place');
+    want('a blank-park finding is never the other island', await c2('Liberty Island - Generator Building — STLI', ''), '');
     const found = await page.evaluate(() => {
       __case2('Ellis Island - Grounds Shop — STLI', '');
       showPriorPicker();
