@@ -250,6 +250,10 @@ if ('serviceWorker' in navigator) {
   .tg-item-desc { font-size: 12px; color: var(--text-dim); margin-top: 3px; line-height: 1.3; }
   .tg-item-cite { font-size: 11px; color: var(--text-label); margin-top: 2px; font-style: italic; }
   .tg-no-results { padding: 14px; text-align: center; color: var(--text-dim); font-size: 13px; }
+  .tg-item-why { font-size: 11px; color: var(--warning); margin-top: 2px; font-weight: 600; }
+  .repeat-hint { display: block; width: 100%; text-align: left; font: inherit; font-size: 13px; line-height: 1.35; color: var(--text);
+    background: transparent; border: 1px dashed var(--warning); border-radius: 6px; padding: 6px 8px; cursor: pointer; }
+  .repeat-hint b { color: var(--warning); }
   .tg-item mark, .tg-section-header mark { background: var(--warning); color: #000; padding: 0 2px; border-radius: 2px; }
   .tg-chips {
     position: sticky; top: 0; z-index: 2;
@@ -4031,6 +4035,9 @@ function autoSaveCurrent() {
     }));
     checkStorage();
   } catch(e) { showToast('Storage issue \u2014 export soon', true); }
+  // NPS-only: the repeat hint follows the citation and the location. A fault in
+  // it is never reported as a storage problem.
+  try { if (typeof updateRepeatDisplay === 'function') updateRepeatDisplay(); } catch (e) {}
 }
 
 // Returns false when the entries could not be written: the caller must not
@@ -4721,9 +4728,21 @@ function updateRepeatDisplay() {
     el.style.color = 'var(--text)';
     btn.style.display = '';
   } else {
-    el.textContent = priorFindings().length ? 'Not a repeat of the last audit'
-      : 'Not a repeat — import the last audit’s spreadsheet to link one, or turn Repeat findings off in Settings';
-    el.style.color = 'var(--text-dim)';
+    // Likely repeats, when the prior audit has any: one tap opens them.
+    const cands = repeatCandidatesSafe();
+    if (cands.length) {
+      const top = cands[0];
+      el.innerHTML = '<button type="button" class="repeat-hint" onclick="showPriorPicker()">' +
+        (top.why ? '&#9888; Possible repeat of <b>' + esc(priorAudit.year + '-Finding ' + String(top.f.num).padStart(3, '0')) + '</b> (' + esc(repeatWhyText(top).replace(/^S/, 's')) + ')' +
+                   (cands.length > 1 ? ' · ' + (cands.length - 1) + ' more' : '')
+                 : '<b>' + cands.length + ' finding' + (cands.length === 1 ? '' : 's') + '</b> from the ' + esc(String(priorAudit.year || 'last')) + ' audit at this location') +
+        ' — tap to check</button>';
+      el.style.color = 'var(--text)';
+    } else {
+      el.textContent = priorFindings().length ? 'Not a repeat of the last audit'
+        : 'Not a repeat — import the last audit’s spreadsheet to link one, or turn Repeat findings off in Settings';
+      el.style.color = 'var(--text-dim)';
+    }
     btn.style.display = 'none';
   }
   updateNoteMode();   // the row's visibility follows the repeat as well as the priority
@@ -4746,6 +4765,97 @@ function setRepeatFindings(on, quiet) {
   const box = document.getElementById('repeatOn'); if (box) box.checked = repeatFindingsOn;
   updateRepeatDisplay();
   if (!quiet) showToast(repeatFindingsOn ? 'Repeat findings on' : 'Repeat findings off — the WASO sheet leaves Repeat Finding blank');
+}
+
+// ---- Repeat hint ----
+// With a prior audit loaded, the finding on the form is compared with it and
+// the matches are offered in the Repeat Finding row; one tap opens them in the
+// picker. Two clues: the citation — word for word, or the same CFR section —
+// and the place: the same island and place name ("Ellis Island - Tank Farm" and
+// the report's "ELIS Tank Farm"). A prior finding at the same place on another
+// topic is offered too, as one to check. Nothing is marked without a tap.
+const PRIOR_SUGGESTED = '*suggested';    // the picker's Suggested chip
+const PLACE_STOP = new Set(['multiple', 'locations', 'location', 'outside', 'the', 'of', 'and', 'at', 'in', 'park', 'wide', 'area', 'areas', 'building', 'bldg', 'room']);
+const PLACE_AREA_WORDS = new Set(['stli', 'elis', 'ellis', 'liberty', 'island']);
+// A place as its words, and which Statue of Liberty island it is on when it
+// says: the app's locations say "Ellis Island - …" and "Liberty Island - …", the
+// reports ELIS and STLI. `island` comes from the part of a location it is in.
+function placeWords(text, island) {
+  const w = String(text || '').toLowerCase().match(/[a-z0-9]+/g) || [];
+  let isl = island || '';
+  if (w.includes('elis') || w.includes('ellis')) isl = 'ellis';
+  else if (w.includes('liberty') || w.includes('stli')) isl = isl || 'liberty';
+  return { isl, core: w.filter(x => !PLACE_STOP.has(x) && !PLACE_AREA_WORDS.has(x)) };
+}
+// The places a prior finding names: "Multiple Locations: STLI Electrical Room;
+// ELIS: Grounds Shop, Maintenance Shop" is three. Worked out once per finding.
+const _priorPlaces = new WeakMap();
+function priorPlaces(f) {
+  let out = _priorPlaces.get(f);
+  if (out) return out;
+  out = [];
+  String(f.location || '').split(';').forEach(seg => {
+    seg = seg.replace(/^\s*multiple\s+locations\s*:?/i, '').trim();
+    if (!seg) return;
+    const both = /\bstli\b/i.test(seg) && /\belis\b/i.test(seg);
+    const isl = both ? '' : placeWords(seg).isl;
+    const body = seg.replace(/^\s*(stli|elis)(\s*\/\s*(stli|elis))?\s*:?\s*/i, '');
+    body.split(',').forEach(part => {
+      const p = placeWords(both ? part.replace(/\b(stli|elis)\b/gi, ' ') : part, isl);
+      if (p.core.length) out.push(p);
+    });
+  });
+  _priorPlaces.set(f, out);
+  return out;
+}
+function placesMatch(a, b) {
+  if (a.isl && b.isl && a.isl !== b.isl) return false;
+  if (!a.core.length || !b.core.length) return false;
+  return a.core.every(x => b.core.includes(x)) || b.core.every(x => a.core.includes(x));
+}
+// Citations compare as text with spaces and punctuation dropped, and as CFR
+// sections: "40 CFR 112.7(e)" and "40 CFR 112.7" share title 40, part 112,
+// section 7; a part-level citation ("40 CFR Part 112") shares every section.
+function citeKey(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9.()\-]/g, ''); }
+function cfrSections(s) {
+  const out = [], re = /(\d+)\s*C\.?\s*F\.?\s*R\.?\s*(?:part\s*)?(\d+)(?:\.(\d+))?/gi;
+  let m;
+  while ((m = re.exec(String(s || '')))) out.push({ title: m[1], part: m[2], sec: m[3] || '' });
+  return out;
+}
+function sameSection(a, b) { return a.title === b.title && a.part === b.part && (a.sec === b.sec || !a.sec || !b.sec); }
+// The prior findings the entry on the form may repeat, best first: the same
+// citation, then the same CFR section, then the same place alone.
+function repeatCandidates() {
+  if (!repeatFindingsOn || currentRepeatOf || !priorFindings().length) return [];
+  if (document.getElementById('entryScore').value === NOTE) return [];
+  const site = document.getElementById('siteName').value.trim();
+  const cite = entryRegCitation({ teamGuideCitation: document.getElementById('teamGuideCitation').value });
+  const ck = citeKey(cite), cs = cfrSections(cite), here = placeWords(entryLocationName({ location: site }));
+  if (!ck && !here.core.length) return [];
+  // The entry's park only — unless the report files findings under a park the
+  // app doesn't have, or none under the entry's park (the picker's rule).
+  const park = currentParkCode(site) || '', all = priorFindings();
+  const scope = park && !priorHasUnknownPark() && all.some(f => f.park === park) ? park : '';
+  const out = [];
+  all.forEach((f, idx) => {
+    if (scope && f.park !== scope) return;
+    const old = [f.citation, f.bmp].filter(Boolean).join(';');
+    let why = '';
+    if (ck && old.split(/[;\n]/).map(citeKey).some(k => k.length >= 5 && !/^bmp/.test(k) && ck.includes(k))) why = 'citation';
+    else if (cs.length && cfrSections(old).some(a => cs.some(b => sameSection(a, b)))) why = 'section';
+    const place = !!here.core.length && priorPlaces(f).some(p => placesMatch(here, p));
+    if (why || place) out.push({ idx, f, why, place });
+  });
+  const rank = c => (c.why === 'citation' ? 0 : c.why === 'section' ? 1 : 2);
+  return out.sort((a, b) => rank(a) - rank(b) || (b.place - a.place) || (a.f.num - b.f.num));
+}
+// A fault here must never break the form: it only costs the hint.
+function repeatCandidatesSafe() { try { return repeatCandidates(); } catch (e) { return []; } }
+function repeatWhyText(c) {
+  const parts = [c.why === 'citation' ? 'same citation' : c.why === 'section' ? 'same CFR section' : '', c.place ? 'same location' : ''].filter(Boolean);
+  const s = parts.join(', ');
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 // Bring entries saved under the old labels up to date, once, on load.
 function migrateSavedEntries() {
@@ -4877,6 +4987,8 @@ function showPriorPicker() {
   priorPickMode = true;
   priorChip = currentParkCode(document.getElementById('siteName').value.trim()) || '';
   if (priorChip && (!priorFindings().some(f => f.park === priorChip) || priorHasUnknownPark())) priorChip = '';
+  // The likely repeats first, when there are any (All is one tap away).
+  if (repeatCandidatesSafe().length) priorChip = PRIOR_SUGGESTED;
   document.getElementById('priorTitle').innerHTML = '&#128257; Repeat of which finding?';
   document.getElementById('priorSearch').value = '';
   renderPriorList();
@@ -5015,24 +5127,33 @@ function renderPriorList() {
   // The value comes from an imported workbook or a restored backup, so it travels
   // as a data attribute and never inside the handler's JavaScript.
   const chip = (v, label) => '<button type="button" class="tg-chip' + (priorChip === v ? ' active' : '') + '" data-v="' + _attr(v) + '" onclick="setPriorChip(this.dataset.v)">' + esc(label) + '</button>';
-  chips.innerHTML = chip('', 'All') + (parks.length > 1 ? parks.map(p => chip(p, p)).join('') : '') + codes.map(c => chip(c, c)).join('');
+  // Picking for an entry: its likely repeats (the repeat hint), in their own chip.
+  const sugg = priorPickMode ? repeatCandidatesSafe() : [];
+  const suggAt = new Map(sugg.map((c, i) => [c.idx, i]));
+  const suggested = priorChip === PRIOR_SUGGESTED && sugg.length > 0;
+  if (priorChip === PRIOR_SUGGESTED && !suggested) priorChip = '';
+  chips.innerHTML = (sugg.length ? chip(PRIOR_SUGGESTED, 'Suggested (' + sugg.length + ')') : '') + chip('', 'All') +
+    (parks.length > 1 ? parks.map(p => chip(p, p)).join('') : '') + codes.map(c => chip(c, c)).join('');
   const q = document.getElementById('priorSearch').value.trim().toLowerCase();
   const terms = q ? q.split(/\s+/) : [];
-  const rows = all.map((f, idx) => ({ f, idx })).filter(({ f }) => {
-    if (priorChip && f.park !== priorChip && f.code !== priorChip) return false;
+  const rows = all.map((f, idx) => ({ f, idx })).filter(({ f, idx }) => {
+    if (suggested) { if (!suggAt.has(idx)) return false; }
+    else if (priorChip && f.park !== priorChip && f.code !== priorChip) return false;
     if (!terms.length) return true;
     const hay = [f.park, String(f.num), f.priority, f.sheet, f.location, f.citation, f.bmp, f.descCode, f.desc].join(' ').toLowerCase();
     return terms.every(t => hay.includes(t));
-  }).sort((a, b) => (a.f.park < b.f.park ? -1 : a.f.park > b.f.park ? 1 : a.f.num - b.f.num));
+  }).sort((a, b) => suggested ? suggAt.get(a.idx) - suggAt.get(b.idx)
+    : (a.f.park < b.f.park ? -1 : a.f.park > b.f.park ? 1 : a.f.num - b.f.num));
   if (!rows.length) { list.innerHTML = '<div class="tg-no-results">No prior findings match.</div>'; return; }
-  let html = '', lastPark = null;
+  let html = suggested ? '<div class="tg-section-header">Likely repeats, by citation and location — tap All for every finding</div>' : '', lastPark = null;
   for (const { f, idx } of rows) {
-    if (parks.length > 1 && f.park !== lastPark) { html += '<div class="tg-section-header">' + esc(f.park || 'No park') + (parkNameOf(f.park) ? ' — ' + esc(parkNameOf(f.park)) : '') + '</div>'; lastPark = f.park; }
+    if (!suggested && parks.length > 1 && f.park !== lastPark) { html += '<div class="tg-section-header">' + esc(f.park || 'No park') + (parkNameOf(f.park) ? ' — ' + esc(parkNameOf(f.park)) : '') + '</div>'; lastPark = f.park; }
     const cite = f.citation || f.bmp;
     html += '<div class="tg-item"' + (priorPickMode ? ' tabindex="0" onclick="pickPriorFinding(' + idx + ')"' : ' style="cursor:default;"') + '>' +
       '<div><span class="tg-item-code">' + esc(priorAudit.year + '-Finding ' + String(f.num).padStart(3, '0')) + '</span>' +
       '<span class="tg-item-section">' + esc([f.priority ? (f.priority === NOTE ? 'Note' : 'Priority ' + f.priority) : '', f.code || f.sheet, f.location].filter(Boolean).join(' · ')) + '</span></div>' +
       '<div class="tg-item-desc">' + esc(f.desc) + '</div>' +
+      (suggAt.has(idx) ? '<div class="tg-item-why">' + esc(repeatWhyText(sugg[suggAt.get(idx)])) + ' as this finding</div>' : '') +
       (cite || f.descCode ? '<div class="tg-item-cite">' + esc([cite, f.descCode].filter(Boolean).join(' · ')) + '</div>' : '') +
       (f.repeat && /^y/i.test(f.repeat) ? '<div class="tg-item-cite">Was itself a repeat' + (f.repeatCite ? ' of ' + esc(f.repeatCite) : '') + '</div>' : '') +
       '</div>';
@@ -5201,7 +5322,7 @@ updateRepeatDisplay();   // the Repeat Finding row as the switch leaves it; a re
 // every release. The bottom bar shows it, and while a newer service worker
 // is still installing (the page is fresh, the cache is last release's) it
 // says so and settles once the new worker takes control.
-const APP_VERSION = '4.15';
+const APP_VERSION = '4.16';
 let _versionTries = 0;
 // '1.10' sorts after '1.9': compare each dotted part as a number.
 function versionCompare(a, b) {

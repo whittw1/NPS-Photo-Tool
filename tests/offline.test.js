@@ -797,6 +797,107 @@ async function priorPicker(engine, srv, S) {
   if (errs.length) throw new Error(errs.join('; '));
 }
 
+// ---- the repeat hint: likely repeats by citation and by place ----
+// A synthetic report through the real import. The citation clue: word for word,
+// the same CFR section, or a non-CFR citation word for word. The place clue: the
+// same place on the same island (ELIS / STLI in the report, "Ellis Island - …" /
+// "Liberty Island - …" in the app), never the other island's. Citation matches
+// come first; the picker opens on Suggested in that order; marking one clears
+// the hint; the switch and Note hide it; typing a location and picking a
+// question update it; and a fault in it never breaks Save & New.
+async function repeatHint(engine, srv, S) {
+  srv.st.site = site(S.current);
+  const b = await pw[engine].launch();
+  const errs = [], pageErrors = [];
+  try {
+    const ctx = await b.newContext({ serviceWorkers: 'block' });
+    const page = await ctx.newPage();
+    page.on('dialog', d => d.accept());
+    page.on('pageerror', e => pageErrors.push(e.message));
+    await page.goto(srv.base + '/index.html', { waitUntil: 'load' });
+    await page.waitForFunction(() => typeof tgLoaded !== 'undefined' && tgLoaded && Object.keys(forestData).length > 0 && typeof ExcelJS !== 'undefined', null, { timeout: 30000 });
+    await page.evaluate(async () => {
+      const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Audit Report');
+      ws.addRow(['Park', 'Finding Number', 'Audit Date', 'Priority', 'NPS EnviroCheck Sheet', 'Location', 'Citation (for P1, P2a, P2b, and P3)', 'Finding Description']);
+      [['STLI', 'ELIS Tank Farm', 'API 653'],
+       ['STLI/ELIS', 'STLI/ELIS Park Wide', '40 CFR 112.3'],
+       ['STLI/ELIS', 'Multiple Locations: STLI Electrical Room; ELIS Fuel Tank Farm', '40 CFR 370.40-45'],
+       ['STLI', 'STLI Grounds Shop', '29 CFR 1910.1200(f)(6)'],
+       ['ELIS', 'ELIS Maintenance Shop', 'NFPA 30A, 6.5.2'],
+      ].forEach(([park, loc, cite], i) => ws.addRow([park, i + 1, new Date(Date.UTC(2021, 10, 16)), '2b', 'Fuel Storage Management', loc, cite, 'Test finding ' + (i + 1)]));
+      await handlePriorFile({ target: { files: [new File([await wb.xlsx.writeBuffer()], 'report.xlsx')] } });
+      selectedForest = 'Statue of Liberty National Monument';
+      window.__case = (site, cite) => {
+        document.getElementById('siteName').value = site ? site + ' — STLI' : '';
+        document.getElementById('teamGuideCitation').value = cite || '';
+        updateRepeatDisplay();
+        return { nums: repeatCandidates().map(c => c.f.num + (c.why ? ':' + c.why : '') + (c.place ? ':place' : '')).join(','),
+                 hint: document.getElementById('repeatDisplay').textContent };
+      };
+    });
+    const c = (site, cite) => page.evaluate(([s, t]) => __case(s, t), [site, cite]);
+    const want = (what, got, nums, hint) => {
+      if (got.nums !== nums) errs.push(`${what}: candidates ${got.nums || '(none)'}, not ${nums || '(none)'}`);
+      if (hint && !hint.test(got.hint)) errs.push(`${what}: the row says "${got.hint}"`);
+    };
+    want('same citation', await c('Ellis Island - Gift Shop', 'SPCC.01 — 40 CFR 112.3(a)'), '2:citation', /Possible repeat of 2021-Finding 002 \(same citation\)/);
+    want('same CFR section', await c('Ellis Island - Gift Shop', 'EPR.01 — 40 CFR 370.40'), '3:section', /\(same CFR section\)/);
+    want('non-CFR citation word for word', await c('Ellis Island - Gift Shop', 'FSM.20 — NFPA 30A, 6.5.2'), '5:citation');
+    want('same place', await c('Ellis Island - Tank Farm', ''), '1:place,3:place', /2 findings from the 2021 audit at this location/);
+    want("the other island's place", await c('Ellis Island - Grounds Shop', ''), '', /^Not a repeat of the last audit$/);
+    want('same island and place', await c('Liberty Island - Grounds Shop', ''), '4:place');
+    want('citation first, then place', await c('Ellis Island - Tank Farm', 'HC.01 — 29 CFR 1910.1200(f)(6)'), '4:citation,1:place,3:place', /Possible repeat of 2021-Finding 004 .* · 2 more/);
+    // The picker opens on Suggested, in that order, each saying why; All lists everything.
+    const p = await page.evaluate(() => {
+      showPriorPicker();
+      const nums = () => [...document.querySelectorAll('#priorList .tg-item .tg-item-code')].map(e => +e.textContent.replace(/^\d{4}-Finding 0*/, '')).join(',');
+      const out = { chip: priorChip, listed: nums(), whys: document.querySelectorAll('#priorList .tg-item-why').length,
+        chips: [...document.querySelectorAll('#priorChips .tg-chip')].map(e => e.textContent).join('|') };
+      setPriorChip(''); out.all = nums();
+      setPriorChip(PRIOR_SUGGESTED);
+      pickPriorFinding(priorFindings().findIndex(f => f.num === 4));
+      out.marked = document.getElementById('repeatDisplay').textContent; out.after = repeatCandidates().length;
+      return out;
+    });
+    if (p.chip !== '*suggested' || p.listed !== '4,1,3' || p.whys !== 3 || !/^Suggested \(3\)\|All/.test(p.chips)) errs.push('the picker does not open on the suggestions in order with their reasons: ' + JSON.stringify(p));
+    if (p.all.split(',').map(Number).sort((x, y) => x - y).join(',') !== '1,2,3,4,5') errs.push('All does not list every prior finding: ' + p.all);
+    if (!/^Repeat of 2021-Finding 004/.test(p.marked) || p.after) errs.push('marking a suggestion did not mark it and clear the hint: ' + JSON.stringify(p));
+    // Off, or a Note: no hint.
+    const quiet = await page.evaluate(() => {
+      clearRepeat(); const before = repeatCandidates().length;
+      setRepeatFindings(false, true); const off = repeatCandidates().length; setRepeatFindings(true, true);
+      setScoreButtons(NOTE); const note = repeatCandidates().length; setScoreButtons('');
+      return { before, off, note };
+    });
+    if (!quiet.before || quiet.off || quiet.note) errs.push('the hint shows with repeat findings off or on a Note: ' + JSON.stringify(quiet));
+    // Typing a location, and picking a question, update it.
+    await page.evaluate(() => { document.getElementById('teamGuideCitation').value = ''; document.getElementById('siteName').value = ''; updateRepeatDisplay(); });
+    await page.fill('#siteName', 'Liberty Island - Grounds Shop');
+    const typed = await page.evaluate(() => document.getElementById('repeatDisplay').textContent);
+    if (!/1 finding from the 2021 audit at this location/.test(typed)) errs.push('typing a location did not update the hint: ' + typed);
+    const picked = await page.evaluate(() => {
+      document.getElementById('siteName').value = 'Ellis Island - Gift Shop — STLI';
+      const i = tgCitations.findIndex(t => /40 CFR 112\.3\b/.test(t.r || ''));
+      if (i < 0) return 'no question cites 40 CFR 112.3';
+      selectCitation(i);
+      return document.getElementById('repeatDisplay').textContent;
+    });
+    if (!/Possible repeat of 2021-Finding 002/.test(picked)) errs.push('picking a question did not update the hint: ' + picked);
+    // A fault in the hint costs only the hint: Save & New still clears the form.
+    const robust = await page.evaluate(() => {
+      const keep = priorAudit.findings; priorAudit.findings = [null];
+      const id = currentEntryId; let threw = '';
+      try { clearEntryForm(false); } catch (e) { threw = e.message; }
+      priorAudit.findings = keep;
+      return { threw, cleared: currentEntryId !== id };
+    });
+    if (robust.threw || !robust.cleared) errs.push('a fault in the hint broke clearing the form: ' + JSON.stringify(robust));
+    if (pageErrors.length) errs.push('page errors: ' + pageErrors.join('; '));
+    await ctx.close();
+  } finally { await b.close(); }
+  if (errs.length) throw new Error(errs.join('; '));
+}
+
 // ---- locations: area names and places with no map position ----
 // The Statue of Liberty data names every place by its island and carries places
 // no NPS service gives a position. A search for "ellis" finds every Ellis Island
@@ -893,7 +994,7 @@ async function pool(items, n, fn) {
   };
   try { await staticChecks(S); report('PASS', '-', 'static-checks'); } catch (e) { report('FAIL', '-', 'static-checks', e.message); }
   if (!S.baselines.length) report(STRICT ? 'FAIL' : 'SKIP', '-', 'update-from-earlier-releases', 'no earlier release in git history (a shallow clone needs fetch-depth: 0)');
-  const PAGE_CHECKS = { messages, 'live-backup': liveBackup, 'repeat-switch': repeatSwitch, 'prior-picker': priorPicker, locations };   // run without a service worker
+  const PAGE_CHECKS = { messages, 'live-backup': liveBackup, 'repeat-switch': repeatSwitch, 'prior-picker': priorPicker, 'repeat-hint': repeatHint, locations };   // run without a service worker
   const all = Object.entries(Object.assign({}, SCENARIOS, baselineScenarios(S))).concat(Object.keys(PAGE_CHECKS).map(n => [n, null])).filter(([n]) => !ONLY || ONLY.test(n));
   await Promise.all(ENGINES.map(engine => pool(all, POOL, async ([name, fn]) => {
     if (!pw[engine]) { report('FAIL', engine, name, 'no such engine'); return; }
