@@ -840,13 +840,13 @@ async function repeatHint(engine, srv, S) {
       if (got.nums !== nums) errs.push(`${what}: candidates ${got.nums || '(none)'}, not ${nums || '(none)'}`);
       if (hint && !hint.test(got.hint)) errs.push(`${what}: the row says "${got.hint}"`);
     };
-    want('same citation', await c('Ellis Island - Gift Shop', 'SPCC.01 — 40 CFR 112.3(a)'), '2:citation', /Possible repeat of 2021-Finding 002 \(same citation\)/);
+    want('same citation', await c('Ellis Island - Gift Shop', 'SPCC.01 — 40 CFR 112.3(a)'), '2:citation', /Possible repeat of STLI 2021-Finding 002 \(same citation\)/);
     want('same CFR section', await c('Ellis Island - Gift Shop', 'EPR.01 — 40 CFR 370.40'), '3:section', /\(same CFR section\)/);
     want('non-CFR citation word for word', await c('Ellis Island - Gift Shop', 'FSM.20 — NFPA 30A, 6.5.2'), '5:citation');
     want('same place', await c('Ellis Island - Tank Farm', ''), '1:place,3:place', /2 findings from the 2021 audit at this location/);
     want("the other island's place", await c('Ellis Island - Grounds Shop', ''), '', /^Not a repeat of the last audit$/);
     want('same island and place', await c('Liberty Island - Grounds Shop', ''), '4:place');
-    want('citation first, then place', await c('Ellis Island - Tank Farm', 'HC.01 — 29 CFR 1910.1200(f)(6)'), '4:citation,1:place,3:place', /Possible repeat of 2021-Finding 004 .* · 2 more/);
+    want('citation first, then place', await c('Ellis Island - Tank Farm', 'HC.01 — 29 CFR 1910.1200(f)(6)'), '4:citation,1:place,3:place', /Possible repeat of STLI 2021-Finding 004 .* · 2 more/);
     // The picker opens on Suggested, in that order, each saying why; All lists everything.
     const p = await page.evaluate(() => {
       showPriorPicker();
@@ -882,7 +882,7 @@ async function repeatHint(engine, srv, S) {
       selectCitation(i);
       return document.getElementById('repeatDisplay').textContent;
     });
-    if (!/Possible repeat of 2021-Finding 002/.test(picked)) errs.push('picking a question did not update the hint: ' + picked);
+    if (!/Possible repeat of STLI 2021-Finding 002/.test(picked)) errs.push('picking a question did not update the hint: ' + picked);
     // A fault in the hint costs only the hint: Save & New still clears the form.
     const robust = await page.evaluate(() => {
       const keep = priorAudit.findings; priorAudit.findings = [null];
@@ -892,6 +892,46 @@ async function repeatHint(engine, srv, S) {
       return { threw, cleared: currentEntryId !== id };
     });
     if (robust.threw || !robust.cleared) errs.push('a fault in the hint broke clearing the form: ' + JSON.stringify(robust));
+    // The review's cases (v4.17): citation prefixes and placeholders, CFR forms,
+    // islands in comma lists, numbers, other parks, area words elsewhere, search.
+    await page.evaluate(async () => {
+      const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Audit Report');
+      ws.addRow(['Park', 'Finding Number', 'Audit Date', 'Priority', 'NPS EnviroCheck Sheet', 'Location', 'Citation (for P1, P2a, P2b, and P3)', 'Citation (for BMP; BMP-P for positives)', 'Finding Description']);
+      [['STLI', 'STLI Maintenance Shop, ELIS Grounds Shop', '29 CFR 1910.120', ''],
+       ['ACAD', 'Maintenance Shop', '40 CFR 63 Subpart ZZZZ', ''],
+       ['', 'Visitor Center', '40 C.F.R. § 279.22(c)', ''],
+       ['STLI', 'ELIS Building 1', '', 'Best Management Practice (BMP)'],
+       ['STLI', 'STLI Tank Storage Building', '40 CFR 63.11117(a)', ''],
+       ['APIS', 'Sand Island', '', ''],
+      ].forEach(([park, loc, cite, bmp], i) => ws.addRow([park, i + 1, new Date(Date.UTC(2021, 10, 16)), '2b', 'Fuel Storage Management', loc, cite, bmp, 'Second finding ' + (i + 1)]));
+      await handlePriorFile({ target: { files: [new File([await wb.xlsx.writeBuffer()], 'report2.xlsx')] } });
+      window.__case2 = (site, cite) => {
+        document.getElementById('siteName').value = site; document.getElementById('teamGuideCitation').value = cite || ''; updateRepeatDisplay();
+        return { nums: repeatCandidates().map(c => c.f.num + (c.why ? ':' + c.why : '') + (c.place ? ':place' : '')).join(','), hint: document.getElementById('repeatDisplay').textContent };
+      };
+    });
+    const c2 = (site, cite) => page.evaluate(([s, t]) => __case2(s, t), [site, cite]);
+    want('a citation prefix is not the same citation', await c2('Liberty Island - Gift Shop — STLI', 'HC.01 — 29 CFR 1910.1200(e)(1)'), '');
+    want('a placeholder BMP citation matches nothing', await c2('Liberty Island - Gift Shop — STLI', 'STW.12 — Best Management Practice (BMP)'), '');
+    want('each place in a comma list keeps its island (Ellis)', await c2('Ellis Island - Grounds Shop — STLI', ''), '1:place');
+    want('each place in a comma list keeps its island (Liberty)', await c2('Liberty Island - Grounds Shop — STLI', ''), '');
+    want('the Liberty place of a comma list', await c2('Liberty Island - Maintenance Shop — STLI', ''), '1:place');
+    want('a bare building number is not a place', await c2('Ellis Island - Powerhouse - Island 1 — STLI', ''), '');
+    want('every section of a CFR list is read', await c2('Liberty Island - Gift Shop — STLI', 'AQ.10 — 40 CFR 63.11116(a), 63.11117(a)'), '5:section');
+    want('C.F.R. and § read as CFR (blank park kept)', await c2('Liberty Island - Gift Shop — STLI', 'UO.05 — 40 CFR 279.22(c)'), '3:citation');
+    want("another known park's finding is never offered", await c2('Liberty Island - Gift Shop — STLI', 'AQ.07 — 40 CFR 63 Subpart ZZZZ'), '');
+    want('a subpart is not the whole part', await c2('Maintenance Shop — ACAD', 'AQ.07 — 40 CFR 63.11115'), '2:place');
+    want('"island" is an ordinary word outside the Statue of Liberty', await c2('Little Sand Bay — APIS', ''), '');
+    const found = await page.evaluate(() => {
+      __case2('Ellis Island - Grounds Shop — STLI', '');
+      showPriorPicker();
+      const chip = priorChip;
+      document.getElementById('priorSearch').value = 'tank storage'; renderPriorList();
+      const listed = [...document.querySelectorAll('#priorList .tg-item .tg-item-code')].map(e => +e.textContent.replace(/^\d{4}-Finding 0*/, '')).join(',');
+      closePriorAudit();
+      return { chip, listed };
+    });
+    if (found.chip !== '*suggested' || found.listed !== '5') errs.push('on Suggested, a search does not find a finding that was not suggested: ' + JSON.stringify(found));
     if (pageErrors.length) errs.push('page errors: ' + pageErrors.join('; '));
     await ctx.close();
   } finally { await b.close(); }

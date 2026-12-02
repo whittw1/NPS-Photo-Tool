@@ -222,7 +222,7 @@ checks out with `fetch-depth: 0`.
 
 NPS now carries a few locations with no `lat`/`lng` (places no map service
 lists). Copy `hasPosition()` and the NPS versions of `getLocationDisplayList()`,
-`autoSuggestLocation()` and `autoDetectForest()`. Every USFS location has a
+`autoSuggestLocation()`, `autoDetectForest()` and `filterLocationPicker()`. Every USFS location has a
 position, so nothing changes in USFS; the copy keeps the shared code identical.
 The data rules (`AREAS`, `EXTRA_LOCATIONS` in `build_locations.js`) are
 NPS-only.

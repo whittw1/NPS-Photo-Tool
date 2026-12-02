@@ -1414,6 +1414,8 @@ async function loadForestData() {
       onForestChange(true);
     }
     console.log(`Loaded ${Object.keys(forestData).length} parks, ${Object.values(forestData).reduce((a, b) => a + b.length, 0)} locations`);
+    // NPS-only: the repeat hint was first worked out before the parks were known.
+    try { if (typeof updateRepeatDisplay === 'function') updateRepeatDisplay(); } catch (e) {}
   } catch (e) {
     console.warn('Could not load nps_locations.json:', e);
   }
@@ -1638,7 +1640,10 @@ function filterLocationPicker() {
   const gpsHint = document.getElementById('locationPickerGPSHint');
   if (currentGPS && selectedForest) {
     const radiusNote = locationRadius === 'nearby' ? ` within ${NEARBY_MILES} mi` : '';
-    gpsHint.textContent = `${items.length} location${items.length !== 1 ? 's' : ''}${radiusNote} — sorted by distance`;
+    // Places with no map position are listed but have no distance.
+    const measured = items.filter(i => i.dist !== null).length, unplaced = items.length - measured;
+    gpsHint.textContent = `${measured} location${measured !== 1 ? 's' : ''}${radiusNote} — sorted by distance` +
+      (unplaced ? ` · ${unplaced} with no map position` : '');
     gpsHint.style.display = 'block';
   }
   renderLocationList(items);
@@ -3390,8 +3395,10 @@ function handleBackupFile(event) {
       // The prior audit comes back whole from a file anyone could have edited: its
       // findings must be a list and its year a year, or it is left out.
       if (parsed.prior && typeof parsed.prior === 'object' && Array.isArray(parsed.prior.findings) && !priorFindings().length) {
-        priorAudit = Object.assign({}, parsed.prior, { year: parseInt(parsed.prior.year, 10) || '' });
+        priorAudit = Object.assign({}, parsed.prior, { year: parseInt(parsed.prior.year, 10) || '',
+          findings: parsed.prior.findings.filter(f => f && typeof f === 'object') });
         savePriorAudit();
+        updateRepeatDisplay();
       }
       let sitesRestored = 0;
       if (Array.isArray(parsed.sites) && parsed.sites.length && !(locSites || []).length) { locSites = cleanSites(parsed.sites); sitesRestored = locSites.length; saveSites(); }
@@ -4732,8 +4739,10 @@ function updateRepeatDisplay() {
     const cands = repeatCandidatesSafe();
     if (cands.length) {
       const top = cands[0];
+      // A report covering several parks numbers findings per park: say whose.
+      const parkOf = new Set(priorFindings().map(f => f && f.park).filter(Boolean)).size > 1 && top.f.park ? top.f.park + ' ' : '';
       el.innerHTML = '<button type="button" class="repeat-hint" onclick="showPriorPicker()">' +
-        (top.why ? '&#9888; Possible repeat of <b>' + esc(priorAudit.year + '-Finding ' + String(top.f.num).padStart(3, '0')) + '</b> (' + esc(repeatWhyText(top).replace(/^S/, 's')) + ')' +
+        (top.why ? '&#9888; Possible repeat of <b>' + esc(parkOf + priorAudit.year + '-Finding ' + String(top.f.num).padStart(3, '0')) + '</b> (' + esc(repeatWhyText(top).replace(/^S/, 's')) + ')' +
                    (cands.length > 1 ? ' · ' + (cands.length - 1) + ' more' : '')
                  : '<b>' + cands.length + ' finding' + (cands.length === 1 ? '' : 's') + '</b> from the ' + esc(String(priorAudit.year || 'last')) + ' audit at this location') +
         ' — tap to check</button>';
@@ -4775,74 +4784,127 @@ function setRepeatFindings(on, quiet) {
 // the report's "ELIS Tank Farm"). A prior finding at the same place on another
 // topic is offered too, as one to check. Nothing is marked without a tap.
 const PRIOR_SUGGESTED = '*suggested';    // the picker's Suggested chip
-const PLACE_STOP = new Set(['multiple', 'locations', 'location', 'outside', 'the', 'of', 'and', 'at', 'in', 'park', 'wide', 'area', 'areas', 'building', 'bldg', 'room']);
+const PLACE_STOP = new Set(['multiple', 'locations', 'location', 'outside', 'the', 'of', 'and', 'at', 'in', 'on', 'by', 'near', 'behind', 'next',
+  'park', 'wide', 'area', 'areas', 'building', 'bldg', 'room']);
 const PLACE_AREA_WORDS = new Set(['stli', 'elis', 'ellis', 'liberty', 'island']);
-// A place as its words, and which Statue of Liberty island it is on when it
-// says: the app's locations say "Ellis Island - …" and "Liberty Island - …", the
-// reports ELIS and STLI. `island` comes from the part of a location it is in.
-function placeWords(text, island) {
+// A place as its words, and — at the Statue of Liberty only (`stli`) — which
+// island it is on: the app's locations say "Ellis Island - …" and "Liberty
+// Island - …", the reports ELIS and STLI. The first island word in the text
+// wins ("Ellis Island - Ferry to/from Liberty State Park" is on Ellis Island);
+// "STLI/ELIS" means either; with none, the island comes from `island` (the
+// part of a report location the place is in). Elsewhere "island" and
+// "liberty" are ordinary words ("Sand Island", "Liberty Square").
+function placeWords(text, island, stli) {
   const w = String(text || '').toLowerCase().match(/[a-z0-9]+/g) || [];
+  if (!stli) return { isl: '', core: w.filter(x => !PLACE_STOP.has(x)) };
   let isl = island || '';
-  if (w.includes('elis') || w.includes('ellis')) isl = 'ellis';
-  else if (w.includes('liberty') || w.includes('stli')) isl = isl || 'liberty';
+  if (/\b(stli\s*\/\s*elis|elis\s*\/\s*stli)\b/i.test(String(text || ''))) isl = '';
+  else {
+    const first = w.find(x => x === 'elis' || x === 'ellis' || x === 'stli' || x === 'liberty');
+    if (first) isl = (first === 'elis' || first === 'ellis') ? 'ellis' : 'liberty';
+  }
   return { isl, core: w.filter(x => !PLACE_STOP.has(x) && !PLACE_AREA_WORDS.has(x)) };
 }
 // The places a prior finding names: "Multiple Locations: STLI Electrical Room;
-// ELIS: Grounds Shop, Maintenance Shop" is three. Worked out once per finding.
+// ELIS: Grounds Shop, Maintenance Shop" is three, and "STLI Maintenance Shop,
+// ELIS Grounds Shop" two, each on its own island. A place that names no island
+// takes its segment's leading code, else the finding's park when that is ELIS.
+// Worked out once per finding.
 const _priorPlaces = new WeakMap();
 function priorPlaces(f) {
+  if (!f || typeof f !== 'object') return [];
   let out = _priorPlaces.get(f);
   if (out) return out;
   out = [];
+  const stli = f.park === 'STLI' || f.park === 'ELIS';
+  const parkIsl = f.park === 'ELIS' ? 'ellis' : '';
   String(f.location || '').split(';').forEach(seg => {
     seg = seg.replace(/^\s*multiple\s+locations\s*:?/i, '').trim();
     if (!seg) return;
-    const both = /\bstli\b/i.test(seg) && /\belis\b/i.test(seg);
-    const isl = both ? '' : placeWords(seg).isl;
-    const body = seg.replace(/^\s*(stli|elis)(\s*\/\s*(stli|elis))?\s*:?\s*/i, '');
-    body.split(',').forEach(part => {
-      const p = placeWords(both ? part.replace(/\b(stli|elis)\b/gi, ' ') : part, isl);
+    const head = stli ? /^\s*(stli|elis)\b(\s*\/\s*(stli|elis)\b)?\s*:?\s*/i.exec(seg) : null;
+    const segIsl = !head ? parkIsl : head[2] ? '' : (head[1].toLowerCase() === 'elis' ? 'ellis' : 'liberty');
+    (head ? seg.slice(head[0].length) : seg).split(',').forEach(part => {
+      const p = placeWords(part, segIsl, stli);
       if (p.core.length) out.push(p);
     });
   });
   _priorPlaces.set(f, out);
   return out;
 }
+// Two places match when they are not on different islands and the shorter
+// one's words all appear in the longer one's, covering more than half of them
+// ("Tank Farm" and "Fuel Tank Farm"; not "Headquarters" and "Headquarters YCC
+// Building", nor "Main" and "Main Hospital"). The shorter one must also have a
+// real word: "Building 1" is not a place to match on.
 function placesMatch(a, b) {
   if (a.isl && b.isl && a.isl !== b.isl) return false;
-  if (!a.core.length || !b.core.length) return false;
-  return a.core.every(x => b.core.includes(x)) || b.core.every(x => a.core.includes(x));
+  const [s, l] = a.core.length <= b.core.length ? [a.core, b.core] : [b.core, a.core];
+  if (!s.length || !s.some(x => x.length >= 3 && /[a-z]/.test(x))) return false;
+  return s.every(x => l.includes(x)) && (s.length === l.length || s.length * 2 > l.length);
 }
-// Citations compare as text with spaces and punctuation dropped, and as CFR
-// sections: "40 CFR 112.7(e)" and "40 CFR 112.7" share title 40, part 112,
-// section 7; a part-level citation ("40 CFR Part 112") shares every section.
-function citeKey(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9.()\-]/g, ''); }
+// Citations compare as text with spaces and punctuation dropped — "C.F.R." read
+// as CFR, "§" ignored — and as CFR sections: "40 CFR 112.7(e)" and "40 CFR
+// 112.7" share title 40, part 112, section 7; a whole-part citation ("40 CFR
+// Part 112") shares every section; a subpart ("40 CFR 63 Subpart ZZZZ") only
+// the same subpart. Every section of a list is read ("40 CFR 61.07, 61.09").
+function citeKey(s) { return String(s || '').toLowerCase().replace(/c\s*\.\s*f\s*\.\s*r\s*\.?/g, 'cfr').replace(/[^a-z0-9.()\-]/g, ''); }
 function cfrSections(s) {
-  const out = [], re = /(\d+)\s*C\.?\s*F\.?\s*R\.?\s*(?:part\s*)?(\d+)(?:\.(\d+))?/gi;
+  const t = String(s || '').replace(/C\s*\.\s*F\s*\.\s*R\s*\.?/gi, 'CFR').replace(/§/g, ' ');
+  const out = [], head = /(\d+)\s*CFR\b/gi, item = /^\s*(?:parts?\s*)?(\d+)(?:\.(\d+))?(?:\([^)]*\))*(?:\s*,?\s*subpart\s+([a-z0-9]+))?/i;
   let m;
-  while ((m = re.exec(String(s || '')))) out.push({ title: m[1], part: m[2], sec: m[3] || '' });
+  while ((m = head.exec(t))) {
+    let rest = t.slice(head.lastIndex), it;
+    while ((it = item.exec(rest))) {
+      out.push({ title: m[1], part: it[1], sec: it[2] || '', sub: (it[3] || '').toUpperCase() });
+      rest = rest.slice(it[0].length);
+      const sep = /^\s*(?:,|&|\band\b)\s*/i.exec(rest);
+      if (!sep) break;
+      rest = rest.slice(sep[0].length);
+    }
+  }
   return out;
 }
-function sameSection(a, b) { return a.title === b.title && a.part === b.part && (a.sec === b.sec || !a.sec || !b.sec); }
+function sameSection(a, b) {
+  if (a.title !== b.title || a.part !== b.part) return false;
+  if (a.sub || b.sub) return a.sub === b.sub && !a.sec && !b.sec;
+  return a.sec === b.sec || !a.sec || !b.sec;
+}
+// A prior citation part counts word for word only when it names something
+// specific (a number: never "Best Management Practice (BMP)" or "State or local
+// code") and the entry's citation does not run on past it ("29 CFR 1910.120"
+// is not "29 CFR 1910.1200").
+function citeParts(s) {
+  return String(s || '').split(/[;\n]/).map(citeKey).filter(k => k.length >= 5 && /\d/.test(k) && !/^bmp/.test(k));
+}
+function citeContains(ck, k) {
+  for (let i = ck.indexOf(k); i >= 0; i = ck.indexOf(k, i + 1)) if (!/[0-9a-z]/.test(ck.charAt(i + k.length))) return true;
+  return false;
+}
+// Park codes the app's location list knows.
+function knownParkCodes() {
+  return new Set(Object.values(forestData || {}).map(locs => locs && locs[0] && locs[0].d).filter(Boolean));
+}
 // The prior findings the entry on the form may repeat, best first: the same
 // citation, then the same CFR section, then the same place alone.
 function repeatCandidates() {
   if (!repeatFindingsOn || currentRepeatOf || !priorFindings().length) return [];
   if (document.getElementById('entryScore').value === NOTE) return [];
   const site = document.getElementById('siteName').value.trim();
-  const cite = entryRegCitation({ teamGuideCitation: document.getElementById('teamGuideCitation').value });
-  const ck = citeKey(cite), cs = cfrSections(cite), here = placeWords(entryLocationName({ location: site }));
-  if (!ck && !here.core.length) return [];
-  // The entry's park only — unless the report files findings under a park the
-  // app doesn't have, or none under the entry's park (the picker's rule).
   const park = currentParkCode(site) || '', all = priorFindings();
-  const scope = park && !priorHasUnknownPark() && all.some(f => f.park === park) ? park : '';
+  const cite = entryRegCitation({ teamGuideCitation: document.getElementById('teamGuideCitation').value });
+  const ck = citeKey(cite), cs = cfrSections(cite), here = placeWords(entryLocationName({ location: site }), '', park === 'STLI');
+  if (!ck && !here.core.length) return [];
+  // A finding repeats one at its own park: the entry's park, or a blank park or
+  // one the app doesn't have (ELIS, which the app files under STLI) — never
+  // another park the app knows. With no park on the entry, every finding.
+  const known = knownParkCodes();
   const out = [];
   all.forEach((f, idx) => {
-    if (scope && f.park !== scope) return;
+    if (!f || typeof f !== 'object') return;
+    if (park && f.park && f.park !== park && known.has(f.park)) return;
     const old = [f.citation, f.bmp].filter(Boolean).join(';');
     let why = '';
-    if (ck && old.split(/[;\n]/).map(citeKey).some(k => k.length >= 5 && !/^bmp/.test(k) && ck.includes(k))) why = 'citation';
+    if (ck && citeParts(old).some(k => citeContains(ck, k))) why = 'citation';
     else if (cs.length && cfrSections(old).some(a => cs.some(b => sameSection(a, b)))) why = 'section';
     const place = !!here.core.length && priorPlaces(f).some(p => placesMatch(here, p));
     if (why || place) out.push({ idx, f, why, place });
@@ -4962,7 +5024,11 @@ function setCoordinator() {
 }
 
 // ---- Prior audit: the previous audit's findings spreadsheet, read in-app ----
-function loadPriorAudit() { try { priorAudit = JSON.parse(localStorage.getItem(LS_PRIOR) || 'null'); } catch (e) { priorAudit = null; } }
+function loadPriorAudit() {
+  try { priorAudit = JSON.parse(localStorage.getItem(LS_PRIOR) || 'null'); } catch (e) { priorAudit = null; }
+  // Only findings that are records: a damaged entry must not break the list or the hint.
+  if (priorAudit && Array.isArray(priorAudit.findings)) priorAudit.findings = priorAudit.findings.filter(f => f && typeof f === 'object');
+}
 function savePriorAudit() { try { localStorage.setItem(LS_PRIOR, JSON.stringify(priorAudit)); } catch (e) { showToast('Storage issue — export soon', true); } }
 function priorFindings() { return (priorAudit && priorAudit.findings) || []; }
 
@@ -4980,8 +5046,8 @@ function showPriorAudit() {
 // STLI those findings were hidden, and searching for one said none matched,
 // because the search looks only inside the filter. Such a report opens on All.
 function priorHasUnknownPark() {
-  const known = new Set(Object.values(forestData || {}).map(locs => locs && locs[0] && locs[0].d).filter(Boolean));
-  return priorFindings().some(f => !f.park || !known.has(f.park));
+  const known = knownParkCodes();
+  return priorFindings().some(f => !f || !f.park || !known.has(f.park));
 }
 function showPriorPicker() {
   priorPickMode = true;
@@ -5136,22 +5202,26 @@ function renderPriorList() {
     (parks.length > 1 ? parks.map(p => chip(p, p)).join('') : '') + codes.map(c => chip(c, c)).join('');
   const q = document.getElementById('priorSearch').value.trim().toLowerCase();
   const terms = q ? q.split(/\s+/) : [];
+  // On Suggested, a search looks at every finding (the suggestions first), so a
+  // finding the hint missed is never reported as not there.
+  const order = r => suggAt.has(r.idx) ? suggAt.get(r.idx) : 1e6 + r.idx;
   const rows = all.map((f, idx) => ({ f, idx })).filter(({ f, idx }) => {
-    if (suggested) { if (!suggAt.has(idx)) return false; }
+    if (suggested) { if (!terms.length && !suggAt.has(idx)) return false; }
     else if (priorChip && f.park !== priorChip && f.code !== priorChip) return false;
     if (!terms.length) return true;
     const hay = [f.park, String(f.num), f.priority, f.sheet, f.location, f.citation, f.bmp, f.descCode, f.desc].join(' ').toLowerCase();
     return terms.every(t => hay.includes(t));
-  }).sort((a, b) => suggested ? suggAt.get(a.idx) - suggAt.get(b.idx)
+  }).sort((a, b) => suggested ? order(a) - order(b)
     : (a.f.park < b.f.park ? -1 : a.f.park > b.f.park ? 1 : a.f.num - b.f.num));
   if (!rows.length) { list.innerHTML = '<div class="tg-no-results">No prior findings match.</div>'; return; }
-  let html = suggested ? '<div class="tg-section-header">Likely repeats, by citation and location — tap All for every finding</div>' : '', lastPark = null;
+  let html = suggested ? '<div class="tg-section-header">' + (terms.length ? 'Every finding that matches — likely repeats first'
+    : 'Likely repeats, by citation and location — tap All for every finding') + '</div>' : '', lastPark = null;
   for (const { f, idx } of rows) {
     if (!suggested && parks.length > 1 && f.park !== lastPark) { html += '<div class="tg-section-header">' + esc(f.park || 'No park') + (parkNameOf(f.park) ? ' — ' + esc(parkNameOf(f.park)) : '') + '</div>'; lastPark = f.park; }
     const cite = f.citation || f.bmp;
     html += '<div class="tg-item"' + (priorPickMode ? ' tabindex="0" onclick="pickPriorFinding(' + idx + ')"' : ' style="cursor:default;"') + '>' +
       '<div><span class="tg-item-code">' + esc(priorAudit.year + '-Finding ' + String(f.num).padStart(3, '0')) + '</span>' +
-      '<span class="tg-item-section">' + esc([f.priority ? (f.priority === NOTE ? 'Note' : 'Priority ' + f.priority) : '', f.code || f.sheet, f.location].filter(Boolean).join(' · ')) + '</span></div>' +
+      '<span class="tg-item-section">' + esc([suggested && parks.length > 1 ? f.park : '', f.priority ? (f.priority === NOTE ? 'Note' : 'Priority ' + f.priority) : '', f.code || f.sheet, f.location].filter(Boolean).join(' · ')) + '</span></div>' +
       '<div class="tg-item-desc">' + esc(f.desc) + '</div>' +
       (suggAt.has(idx) ? '<div class="tg-item-why">' + esc(repeatWhyText(sugg[suggAt.get(idx)])) + ' as this finding</div>' : '') +
       (cite || f.descCode ? '<div class="tg-item-cite">' + esc([cite, f.descCode].filter(Boolean).join(' · ')) + '</div>' : '') +
@@ -5322,7 +5392,7 @@ updateRepeatDisplay();   // the Repeat Finding row as the switch leaves it; a re
 // every release. The bottom bar shows it, and while a newer service worker
 // is still installing (the page is fresh, the cache is last release's) it
 // says so and settles once the new worker takes control.
-const APP_VERSION = '4.16';
+const APP_VERSION = '4.17';
 let _versionTries = 0;
 // '1.10' sorts after '1.9': compare each dotted part as a number.
 function versionCompare(a, b) {
