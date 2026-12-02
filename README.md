@@ -2,7 +2,7 @@
 
 A Progressive Web App (PWA) for National Park Service Environmental Audit Program field work: GPS-tagged photos, searchable EnviroCheck question lookup, 1/2a/2b/3/4/P priorities, repeat-finding links to the previous audit, and exports laid out like the WASO findings spreadsheet and the report's photo log. Works offline, and — once you sign in with your Microsoft work account — backs up to the firm's SharePoint as you go and can send the export there directly. Forked from the [USFS Photo Collector](https://github.com/whittw1/USFS-Photo-Tool) (itself forked from the DLA Audit Photo Tool).
 
-**Live (web):** https://victorious-ocean-0a7852b10.3.azurestaticapps.net · current version **v4.18**, shown in the app's bottom bar
+**Live (web):** https://victorious-ocean-0a7852b10.3.azurestaticapps.net · current version **v4.19**, shown in the app's bottom bar
 
 Deep technical reference: [ARCHITECTURE.md](ARCHITECTURE.md). Deployment status and release history: [Status.md](Status.md). Live backup setup: [api/README.md](api/README.md).
 
@@ -15,7 +15,7 @@ Deep technical reference: [ARCHITECTURE.md](ARCHITECTURE.md). Deployment status 
 
 ## What it does
 
-An auditor picks a park (or lets GPS auto-detect it), selects a location from the bundled list of NPS facilities and points of interest (or types one), picks the specific EnviroCheck question (which fills in the sheet, suggests the **priority** from the question's P-level and suggests a WASO **description code**), adjusts the priority — **1, 2a, 2b, 3, 4 or P** — if needed (or taps **Note** for a general observation that is not a finding: no sheet, question or code, kept out of the WASO sheets and numbered findings), optionally marks the entry as a **repeat** of a finding from the previous audit's spreadsheet (with that spreadsheet imported, the app suggests likely repeats by citation and location; nothing is marked without a tap), writes a description, and attaches photos (camera or library). Tapping a photo opens it full size, with a **Retake** button, rather than replacing it. Everything is stored on-device: the saved list filters to **All / Today / Yesterday / Earlier**, marks which entries have been exported, and every delete asks twice.
+An auditor picks a park (or lets GPS auto-detect it), selects a location from the bundled list of NPS facilities and points of interest (or types one), picks the specific EnviroCheck question (which fills in the sheet, suggests the **priority** from the question's P-level and suggests a WASO **description code**), adjusts the priority — **1, 2a, 2b, 3, 4 or P** — if needed (or taps **Note** for a general observation that is not a finding: no sheet, question or code, kept out of the WASO sheets and numbered findings), optionally marks the entry as a **repeat** of a finding from the previous audit's spreadsheet (with that spreadsheet imported, the app suggests likely repeats by citation and location; nothing is marked without a tap; marking one sets Priority 2a and takes the prior finding's sheet, description code and, when its citation points to one, EnviroCheck question), writes a description, and attaches photos (camera or library). Tapping a photo opens it full size, with a **Retake** button, rather than replacing it. Everything is stored on-device: the saved list filters to **All / Today / Yesterday / Earlier** and to **Findings** or **Notes**, marks which entries have been exported, and every delete asks twice.
 
 Two exports share one date filter: **Export ZIP** (renamed photos + CSV + an Excel workbook with an Audit Summary, one WASO-layout `Audit Report <PARK>` sheet per park, the raw entries, the SPCC tank check, the LOC sites and the personnel, plus two Word files: **NPS_Notes** listing just the field notes, and **NPS_LOC_Sites** with one NPS EDL site data form per Location of Concern) and **Word Report** (a `.docx` photo log per park in finding-number order, "No Photo Available" where a finding has none, photo numbers matching the ZIP). The ZIP is named `NPS_Export_<PARK>_<MMDDYY>_<HHMM>.zip`, so two exports on the same day never collide, and **Send to SharePoint** delivers the same ZIP straight to the park's SharePoint folder instead of the share sheet. Finding numbers are assigned per park at export time after the WASO sort — priority, sheet, citation, location — so they are never stored.
 
@@ -122,7 +122,7 @@ The USFS and NPS apps are kept in sync by hand-porting fixes between them. Keep 
 | Native filesystem (iOS app) | Durable full-resolution photos | `DATA/nps_photos/<dbKey>.jpg` |
 | IndexedDB | Full-resolution photos (web build; redundancy on iOS) | db `nps_photos_v1`, store `photos` |
 | localStorage fallback | Last-resort photo copy | `photo_full_<dbKey>` |
-| Service worker cache | App shell, data JSON, JSZip, ExcelJS, docx | `nps-collector-v4.18` (always matches the app version) |
+| Service worker cache | App shell, data JSON, JSZip, ExcelJS, docx | `nps-collector-v4.19` (always matches the app version) |
 | SharePoint (live backup on) | Off-device copy: state file, photo index, photos | `NPS/Audits/<park>/<year>/Live Backup/` |
 
 Unique `nps_*` keys let this app coexist with the USFS and DLA apps on the same device.

@@ -337,6 +337,7 @@ if ('serviceWorker' in navigator) {
   .st-chips button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
   .st-chips.dir button { min-width: 38px; padding: 6px 6px; }
   .saved-filter { padding: 8px 0 10px; margin: 0; }
+  .saved-filter-gap { width: 1px; align-self: stretch; background: var(--border); margin: 2px 4px; }
   #compassChip.on { border-color: var(--accent); color: var(--accent); font-variant-numeric: tabular-nums; }
   .st-gap { font-size: 11px; font-weight: 600; color: var(--warning); margin-bottom: 8px; line-height: 1.4; }
   .st-gap.done { color: var(--success); }
@@ -1951,6 +1952,14 @@ function savedFilterMatch(e, mode) {
   return true;
 }
 function setSavedFilter(mode) { savedDateFilter = mode; renderSavedPanel(); }
+// NPS-only: findings or notes, combined with the date filter. Display only too.
+var savedTypeFilter = 'all';
+function savedTypeMatch(e, type) {
+  if (type === 'notes') return e.score === NOTE;
+  if (type === 'findings') return e.score !== NOTE;
+  return true;
+}
+function setSavedType(type) { savedTypeFilter = savedTypeFilter === type ? 'all' : type; renderSavedPanel(); }
 
 function renderSavedPanel() {
   const body  = document.getElementById('savedPanelBody');
@@ -1965,12 +1974,18 @@ function renderSavedPanel() {
   }
 
   const modes = [['all', 'All'], ['today', 'Today'], ['yesterday', 'Yesterday'], ['earlier', 'Earlier']];
+  const types = [['findings', 'Findings'], ['notes', 'Notes']];
+  // Each chip counts what it would show alongside the other filter's choice.
   const chips = '<div class="st-chips saved-filter">' + modes.map(([m, label]) =>
-    `<button type="button" class="${savedDateFilter === m ? 'on' : ''}" onclick="setSavedFilter('${m}')">${label} ${savedEntries.filter(e => savedFilterMatch(e, m)).length}</button>`).join('') + '</div>';
+    `<button type="button" class="${savedDateFilter === m ? 'on' : ''}" onclick="setSavedFilter('${m}')">${label} ${savedEntries.filter(e => savedFilterMatch(e, m) && savedTypeMatch(e, savedTypeFilter)).length}</button>`).join('') +
+    '<span class="saved-filter-gap"></span>' + types.map(([t, label]) =>
+    `<button type="button" class="${savedTypeFilter === t ? 'on' : ''}" onclick="setSavedType('${t}')">${label} ${savedEntries.filter(e => savedFilterMatch(e, savedDateFilter) && savedTypeMatch(e, t)).length}</button>`).join('') + '</div>';
   // Rows keep their index in savedEntries, so edit and delete act on the right entry.
-  const shown = savedEntries.map((e, i) => ({ e, i })).filter(x => savedFilterMatch(x.e, savedDateFilter));
+  const shown = savedEntries.map((e, i) => ({ e, i })).filter(x => savedFilterMatch(x.e, savedDateFilter) && savedTypeMatch(x.e, savedTypeFilter));
   if (!shown.length) {
-    body.innerHTML = chips + '<div class="saved-empty">No entries saved ' + ({ today: 'today', yesterday: 'yesterday', earlier: 'before yesterday' }[savedDateFilter] || '') + '. Tap All to see every entry.</div>';
+    const what = { findings: 'findings', notes: 'notes' }[savedTypeFilter] || 'entries';
+    body.innerHTML = chips + '<div class="saved-empty">No ' + what + ' saved ' + ({ today: 'today', yesterday: 'yesterday', earlier: 'before yesterday' }[savedDateFilter] || '') +
+      '. Tap All' + (savedTypeFilter !== 'all' ? ' and ' + what.charAt(0).toUpperCase() + what.slice(1) + ' again' : '') + ' to see every entry.</div>';
     return;
   }
   const todayStart = _startOfDay(new Date());
@@ -4848,7 +4863,12 @@ function placesMatch(a, b) {
 // 112.7" share title 40, part 112, section 7; a whole-part citation ("40 CFR
 // Part 112") shares every section; a subpart ("40 CFR 63 Subpart ZZZZ") only
 // the same subpart. Every section of a list is read ("40 CFR 61.07, 61.09").
-function citeKey(s) { return String(s || '').toLowerCase().replace(/c\s*\.\s*f\s*\.\s*r\s*\.?/g, 'cfr').replace(/[^a-z0-9.()\-]/g, ''); }
+// Spaces and other separators become one space, so a word still ends where it
+// did: "…1910.1200(f)(6) and (7)" carries "…1910.1200(f)(6)", "NFPA 30A" not "NFPA 30".
+function citeKey(s) {
+  return String(s || '').toLowerCase().replace(/c\s*\.\s*f\s*\.\s*r\s*\.?/g, 'cfr').replace(/(\d)\s*cfr\s*(?=\d)/g, '$1 cfr ')
+    .replace(/[^a-z0-9.()\-]+/g, ' ').trim();
+}
 function cfrSections(s) {
   const t = String(s || '').replace(/C\s*\.\s*F\s*\.\s*R\s*\.?/gi, 'CFR').replace(/§/g, ' ');
   const out = [], head = /(\d+)\s*CFR\b/gi, item = /^\s*(?:parts?\s*)?(\d+)(?:\.(\d+))?(?:\([^)]*\))*(?:\s*,?\s*subpart\s+([a-z0-9]+))?/i;
@@ -5232,26 +5252,72 @@ function renderPriorList() {
   list.innerHTML = html;
 }
 // Mark the entry in progress as a repeat. A repeated Priority 2 becomes 2a.
+// The EnviroCheck questions a prior finding's citation is on, within its sheet:
+// the citation word for word, else the same CFR section. The report carries the
+// citation, not the question.
+function priorQuestionMatches(f) {
+  const parts = citeParts([f.citation, f.bmp].filter(Boolean).join(';')), secs = cfrSections(f.citation || '');
+  const inSheet = (tgCitations || []).map((q, i) => ({ q, i })).filter(({ q }) => q && q.r && (!f.code || String(q.c).split('.')[0] === f.code));
+  const exact = inSheet.filter(({ q }) => parts.some(k => citeContains(citeKey(q.r), k)));
+  if (exact.length || !secs.length) return exact;
+  return inSheet.filter(({ q }) => cfrSections(q.r).some(a => secs.some(b => sameSection(a, b))));
+}
+// A report's description code as one of the form's: "Storage/Management" is Storage.
+function normaliseDescCode(t) {
+  const s = String(t || '').trim().toLowerCase();
+  if (!s) return '';
+  const opts = [...document.getElementById('entryDescCode').options].map(o => o.value).filter(Boolean);
+  const exact = opts.find(o => o.toLowerCase() === s);
+  if (exact) return exact;
+  const first = s.split(/[\/,;]/)[0].trim();
+  return opts.find(o => o.toLowerCase().split('/').some(p => p === first || (first.length >= 4 && (p.startsWith(first) || first.startsWith(p))))) || '';
+}
+// Mark the entry in progress as a repeat. A repeat finding is Priority 2a by
+// definition — unless the auditor chose 1 themselves, which stays. The entry
+// takes the prior finding's sheet, its description code (unless one was chosen
+// by hand) and, when the entry has no question yet, the question its citation
+// is on: picked when there is one, listed under the question box when several.
 function pickPriorFinding(idx) {
   const f = priorFindings()[idx]; if (!f) return;
   currentRepeatOf = { year: priorAudit.year, park: f.park, num: f.num, priority: f.priority, sheet: f.sheet,
     citation: f.citation || f.bmp || '', desc: (f.desc || '').slice(0, 140) };
+  const done = [];
+  let pickQuestion = null;
+  if (!document.getElementById('teamGuideCitation').value) {
+    const qm = priorQuestionMatches(f);
+    if (qm.length === 1) { selectCitation(qm[0].i); done.push('question ' + qm[0].q.c); }
+    else if (qm.length > 1) pickQuestion = qm;
+  }
   const cur = document.getElementById('entryScore').value;
-  let note = '';
-  if ((f.priority === '2a' || f.priority === '2b') && (!cur || cur === '2b')) {
+  if (cur !== '1' || scoreAuto) {
     setScoreButtons('2a'); scoreAuto = false;
-    setHint('scoreHint', 'Set to 2a — repeat of a Priority 2 finding');
-    note = ' — priority set to 2a';
+    setHint('scoreHint', 'Set to 2a — a repeat finding');
+    done.unshift('priority 2a');
   }
   // A repeat is on the prior finding's sheet by definition, whatever carried
-  // over from the last entry. The description code is only a suggestion.
+  // over from the last entry or the question suggested.
   const sel = document.getElementById('protocolArea');
   if (f.code && SHEET_BY_CODE[f.code]) sel.value = SHEET_BY_CODE[f.code];
-  if ((!document.getElementById('entryDescCode').value || descCodeAuto) && f.descCode) setDescCode(f.descCode, true);
+  const dc = normaliseDescCode(f.descCode);
+  if (dc && (!document.getElementById('entryDescCode').value || descCodeAuto)) {
+    setDescCode(dc, true);
+    setHint('descCodeHint', 'From the ' + (priorAudit.year || 'last') + ' finding — change if it does not fit');
+  }
   updateRepeatDisplay();
   closePriorAudit();
   autoSaveCurrent();
-  showToast('Marked as repeat of ' + repeatCitation(currentRepeatOf) + note);
+  // After this tap: the page's click-outside handler closes the question list.
+  if (pickQuestion) setTimeout(() => showPriorQuestions(f, pickQuestion), 0);
+  showToast('Marked as repeat of ' + repeatCitation(currentRepeatOf) + (done.length ? ' — ' + done.join(', ') : '') +
+    (pickQuestion ? ' — pick its question below' : ''));
+}
+// The questions a repeat's citation is on, listed under the question box to tap.
+function showPriorQuestions(f, qm) {
+  const resultsDiv = document.getElementById('tgResults');
+  resultsDiv.innerHTML = '<div class="tg-section-header">The ' + esc(String(priorAudit.year || 'last')) + ' citation (' +
+    esc(f.citation || f.bmp || '') + ') is on ' + qm.length + ' questions — pick one</div>' + qm.map(({ i }) => _renderItem(i, [])).join('');
+  resultsDiv.style.display = 'block';
+  document.getElementById('tgResults').scrollIntoView({ block: 'nearest' });
 }
 
 // ---- Export pieces: the WASO findings sheets and the audit summary ----
@@ -5393,7 +5459,7 @@ updateRepeatDisplay();   // the Repeat Finding row as the switch leaves it; a re
 // every release. The bottom bar shows it, and while a newer service worker
 // is still installing (the page is fresh, the cache is last release's) it
 // says so and settles once the new worker takes control.
-const APP_VERSION = '4.18';
+const APP_VERSION = '4.19';
 let _versionTries = 0;
 // '1.10' sorts after '1.9': compare each dotted part as a number.
 function versionCompare(a, b) {

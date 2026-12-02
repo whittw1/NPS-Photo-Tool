@@ -945,6 +945,114 @@ async function repeatHint(engine, srv, S) {
   if (errs.length) throw new Error(errs.join('; '));
 }
 
+// ---- marking a repeat: Priority 2a, and the prior finding's sheet, code and question ----
+// Picking a prior finding sets 2a (a Priority 1 the auditor chose stays), the
+// prior finding's sheet and description code (one chosen by hand stays; the
+// report's "Storage/Management" is the form's Storage), and — with no question
+// on the entry yet — the question its citation is on: picked when it is one,
+// listed under the question box when several (and still listed after the tap
+// that picked the finding), none when no question cites it.
+async function repeatPick(engine, srv, S) {
+  srv.st.site = site(S.current);
+  const b = await pw[engine].launch();
+  const errs = [], pageErrors = [];
+  try {
+    const ctx = await b.newContext({ serviceWorkers: 'block' });
+    const page = await ctx.newPage();
+    page.on('dialog', d => d.accept());
+    page.on('pageerror', e => pageErrors.push(e.message));
+    await page.goto(srv.base + '/index.html', { waitUntil: 'load' });
+    await page.waitForFunction(() => typeof tgLoaded !== 'undefined' && tgLoaded && Object.keys(forestData).length > 0 && typeof ExcelJS !== 'undefined', null, { timeout: 30000 });
+    await page.evaluate(async () => {
+      const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Audit Report');
+      ws.addRow(['Park', 'Finding Number', 'Audit Date', 'Priority', 'NPS EnviroCheck Sheet', 'Location', 'Citation (for P1, P2a, P2b, and P3)', 'Description Code', 'Finding Description']);
+      [['2b', 'Used Oil Management', '40 CFR 279.22(c)', 'Label/Signs'],
+       ['2a', 'SPCC Planning', '40 CFR 112.3', 'Documentation/Recordkeeping'],
+       ['4', 'Fuel Storage Management', 'API 653', 'Storage/Management'],
+       ['2b', 'Hazard Communication', '29 CFR 1910.1200(f)(6)', 'Label/Signs'],
+      ].forEach(([pri, sheet, cite, dc], i) => ws.addRow(['STLI', i + 1, new Date(Date.UTC(2021, 10, 16)), pri, sheet, 'STLI Shop', cite, dc, 'Prior finding ' + (i + 1)]));
+      await handlePriorFile({ target: { files: [new File([await wb.xlsx.writeBuffer()], 'prior.xlsx')] } });
+      selectedForest = 'Statue of Liberty National Monument';
+      window.__form = () => ({ score: document.getElementById('entryScore').value, sheet: document.getElementById('protocolArea').value,
+        code: document.getElementById('entryDescCode').value, question: document.getElementById('teamGuideCitation').value.split(' — ')[0],
+        listed: document.getElementById('tgResults').style.display === 'block' ? [...document.querySelectorAll('#tgResults .tg-item-code')].map(e => e.textContent).join(',') : '' });
+      window.__pick = async (num, before) => {
+        clearEntryForm(false); if (before) before();
+        pickPriorFinding(priorFindings().findIndex(f => f.num === num));
+        await new Promise(r => setTimeout(r, 50));
+        return __form();
+      };
+    });
+    const pick = (num, before) => page.evaluate(([n, src]) => __pick(n, src ? new Function(src) : null), [num, before || '']);
+    let r = await pick(1);
+    if (r.score !== '2a' || r.sheet !== 'Used Oil Management' || r.code !== 'Label/Signs' || !/^UO\.\d+$/.test(r.question)) errs.push('a repeat of a 2b with one matching question: ' + JSON.stringify(r));
+    r = await pick(2);
+    if (r.score !== '2a' || r.question || !r.listed || r.listed.split(',').length < 2 || !r.listed.split(',').every(c => c.startsWith('SPCC.'))) errs.push('a repeat whose citation is on several questions does not list them: ' + JSON.stringify(r));
+    r = await pick(3);
+    if (r.score !== '2a' || r.code !== 'Storage' || r.question || r.listed) errs.push('a repeat of a Priority 4 with "Storage/Management" and no matching question: ' + JSON.stringify(r));
+    r = await pick(4);
+    if (!/^HC\.\d+$/.test(r.question) || r.listed) errs.push('a citation followed by "and (7)" in its question was not matched word for word: ' + JSON.stringify(r));
+    r = await pick(1, "setScoreButtons('1'); scoreAuto = false;");
+    if (r.score !== '1') errs.push('a Priority 1 the auditor chose did not stay: ' + JSON.stringify(r));
+    r = await pick(1, "setScoreButtons('3'); scoreAuto = false;");
+    if (r.score !== '2a') errs.push('a Priority 3 was not raised to 2a: ' + JSON.stringify(r));
+    r = await pick(1, "selectCitation(tgCitations.findIndex(t => t.c === 'HC.01')); document.getElementById('entryDescCode').value = 'Training'; descCodeManual();");
+    if (r.question !== 'HC.01' || r.code !== 'Training') errs.push('a question or description code the auditor chose was replaced: ' + JSON.stringify(r));
+    // The real path: tap the finding in the picker; its question list must survive that tap.
+    await page.evaluate(() => { clearEntryForm(false); showPriorPicker(); setPriorChip(''); });
+    await page.click('#priorList .tg-item:has-text("2021-Finding 002")');
+    await page.waitForTimeout(100);
+    r = await page.evaluate(() => __form());
+    if (!r.listed) errs.push('after tapping the finding, its questions were not listed: ' + JSON.stringify(r));
+    if (pageErrors.length) errs.push('page errors: ' + pageErrors.join('; '));
+    await ctx.close();
+  } finally { await b.close(); }
+  if (errs.length) throw new Error(errs.join('; '));
+}
+
+// ---- the saved list: date and type filters together ----
+async function savedFilter(engine, srv, S) {
+  srv.st.site = site(S.current);
+  const b = await pw[engine].launch();
+  const errs = [];
+  try {
+    const ctx = await b.newContext({ serviceWorkers: 'block' });
+    const page = await ctx.newPage();
+    await page.goto(srv.base + '/index.html', { waitUntil: 'load' });
+    await page.waitForFunction(() => typeof renderSavedPanel === 'function' && typeof NOTE !== 'undefined', null, { timeout: 30000 });
+    const r = await page.evaluate(() => {
+      const day = n => { const d = new Date(); d.setDate(d.getDate() - n); d.setHours(12, 0, 0, 0); return d.toISOString(); };
+      savedEntries = [
+        { id: 'e_1', location: 'A', score: '2b', timestamp: day(0), photos: {} },
+        { id: 'e_2', location: 'B', score: NOTE, timestamp: day(0), photos: {} },
+        { id: 'e_3', location: 'C', score: '3', timestamp: day(1), photos: {} },
+        { id: 'e_4', location: 'D', score: NOTE, timestamp: day(5), photos: {} },
+      ];
+      const state = () => ({ chips: [...document.querySelectorAll('#savedPanelBody .saved-filter button')].map(x => x.textContent.trim()).join('|'),
+        rows: document.querySelectorAll('#savedPanelBody .saved-item').length, empty: (document.querySelector('#savedPanelBody .saved-empty') || {}).textContent || '' });
+      const out = {};
+      savedDateFilter = 'all'; savedTypeFilter = 'all'; renderSavedPanel(); out.start = state();
+      setSavedType('notes'); out.notes = state();
+      setSavedFilter('today'); out.todayNotes = state();
+      setSavedFilter('yesterday'); out.yesterdayNotes = state();
+      setSavedType('notes'); out.yesterdayAll = state();          // tapping Notes again shows every type
+      setSavedFilter('all'); setSavedType('findings'); out.findings = state();
+      return out;
+    });
+    const want = (what, got, chips, rows, empty) => {
+      if (got.chips !== chips || got.rows !== rows || (empty && !empty.test(got.empty))) errs.push(`${what}: ${JSON.stringify(got)}`);
+    };
+    want('start', r.start, 'All 4|Today 2|Yesterday 1|Earlier 1|Findings 2|Notes 2', 4);
+    want('notes', r.notes, 'All 2|Today 1|Yesterday 0|Earlier 1|Findings 2|Notes 2', 2);
+    want('today and notes', r.todayNotes, 'All 2|Today 1|Yesterday 0|Earlier 1|Findings 1|Notes 1', 1);
+    want('yesterday and notes', r.yesterdayNotes, 'All 2|Today 1|Yesterday 0|Earlier 1|Findings 1|Notes 0', 0, /^No notes saved yesterday/);
+    want('Notes tapped again', r.yesterdayAll, 'All 4|Today 2|Yesterday 1|Earlier 1|Findings 1|Notes 0', 1);
+    want('findings', r.findings, 'All 2|Today 1|Yesterday 1|Earlier 0|Findings 2|Notes 2', 2);
+    await ctx.close();
+  } finally { await b.close(); }
+  if (errs.length) throw new Error(errs.join('; '));
+}
+
 // ---- locations: area names and places with no map position ----
 // The Statue of Liberty data names every place by its island and carries places
 // no NPS service gives a position. A search for "ellis" finds every Ellis Island
@@ -1041,7 +1149,7 @@ async function pool(items, n, fn) {
   };
   try { await staticChecks(S); report('PASS', '-', 'static-checks'); } catch (e) { report('FAIL', '-', 'static-checks', e.message); }
   if (!S.baselines.length) report(STRICT ? 'FAIL' : 'SKIP', '-', 'update-from-earlier-releases', 'no earlier release in git history (a shallow clone needs fetch-depth: 0)');
-  const PAGE_CHECKS = { messages, 'live-backup': liveBackup, 'repeat-switch': repeatSwitch, 'prior-picker': priorPicker, 'repeat-hint': repeatHint, locations };   // run without a service worker
+  const PAGE_CHECKS = { messages, 'live-backup': liveBackup, 'repeat-switch': repeatSwitch, 'prior-picker': priorPicker, 'repeat-hint': repeatHint, 'repeat-pick': repeatPick, 'saved-filter': savedFilter, locations };   // run without a service worker
   const all = Object.entries(Object.assign({}, SCENARIOS, baselineScenarios(S))).concat(Object.keys(PAGE_CHECKS).map(n => [n, null])).filter(([n]) => !ONLY || ONLY.test(n));
   await Promise.all(ENGINES.map(engine => pool(all, POOL, async ([name, fn]) => {
     if (!pw[engine]) { report('FAIL', engine, name, 'no such engine'); return; }
