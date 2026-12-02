@@ -496,9 +496,9 @@ async function messages(engine, srv, S) {
       if (cut === 'exceljs') want('prior', /^Excel library didn’t load/);
       if (cut === 'docx') {
         want('word', /^Word library didn’t load/);
-        if (!dialogs.some(d => /will NOT include the Notes document/.test(d))) errs.push('docx: no confirmation before exporting without the Word files: ' + JSON.stringify(dialogs));
+        if (!dialogs.some(d => /will NOT include the Notes & Findings document/.test(d))) errs.push('docx: no confirmation before exporting without the Word files: ' + JSON.stringify(dialogs));
         if (!(r.inZip || []).includes('MISSING_WORD_FILES.txt')) errs.push('docx: the ZIP does not say the Word files are missing: ' + JSON.stringify(r.inZip));
-        want('export', /without the Notes document/);
+        want('export', /without the Notes & Findings document/);
       }
       await ctx.close();
     }
@@ -524,7 +524,7 @@ async function messages(engine, srv, S) {
         const zipName = Object.keys(got).find(n => n.endsWith('.zip'));
         return { inZip: zipName ? Object.keys((await JSZip.loadAsync(got[zipName])).files) : [], toast: document.getElementById('toast').textContent };
       }, `(${note.toString()})()`);
-      if (!dialogs.some(d => /could not be built/.test(d)) || !r.inZip.includes('MISSING_WORD_FILES.txt')) errs.push('a failed Notes document was not asked about or recorded: ' + JSON.stringify({ dialogs, r }));
+      if (!dialogs.some(d => /could not be built/.test(d)) || !r.inZip.includes('MISSING_WORD_FILES.txt')) errs.push('a failed Notes & Findings document was not asked about or recorded: ' + JSON.stringify({ dialogs, r }));
       await ctx.close();
     }
     // A library that failed at load arrives once the signal is back, without a reload.
@@ -541,7 +541,7 @@ async function messages(engine, srv, S) {
     // waits its turn.
     {
       const { ctx, page } = await open(744);
-      await page.evaluate(m => showToast(m, true), 'Exported 40 entries, 120 photos — without the Notes document and the LOC site forms');
+      await page.evaluate(m => showToast(m, true), 'Exported 40 entries, 120 photos — without the Notes & Findings document and the LOC site forms');
       if (!(await toastOf(page)).fits) errs.push('the longest toast runs off a 744 px screen');
       await sleep(3200);
       if (!(await toastOf(page)).cls.includes('show')) errs.push('a long toast was gone after 3 s');
@@ -1065,6 +1065,73 @@ async function savedFilter(engine, srv, S) {
   if (errs.length) throw new Error(errs.join('; '));
 }
 
+// ---- the Notes & Findings Word file in the ZIP ----
+// Findings and notes together, grouped by location A–Z; in each location the
+// findings first, under a red FINDING ### tag numbered as in the workbook, then
+// the notes under a grey NOTE tag. A findings-only export gets the file too.
+async function notesFindingsWord(engine, srv, S) {
+  srv.st.site = site(S.current);
+  const b = await pw[engine].launch();
+  const errs = [];
+  try {
+    const ctx = await b.newContext({ serviceWorkers: 'block' });
+    const page = await ctx.newPage();
+    page.on('dialog', d => d.dismiss().catch(() => {}));
+    await page.goto(srv.base + '/index.html', { waitUntil: 'load' });
+    await page.waitForFunction(() => typeof runExport === 'function' && typeof NOTE !== 'undefined' && typeof docx !== 'undefined' && typeof JSZip !== 'undefined', null, { timeout: 30000 });
+    const r = await page.evaluate(async () => {
+      const at = h => new Date(2026, 11, 2, h).toISOString();
+      const PH = 'Liberty Island - Power House — STLI', MU = 'Liberty Island - Museum — STLI';
+      const finding = (id, location, score, details, h) => ({ id, park: 'STLI', location, score, details, timestamp: at(h), photos: {},
+        protocolArea: 'Hazard Communication (HAZCOM)', teamGuideCitation: 'HC.09 — 29 CFR 1910.1200(f)(6)', descCode: 'Label/Signs' });
+      const note = (id, location, details, h) => ({ id, park: 'STLI', location, score: NOTE, details, timestamp: at(h), photos: {} });
+      const run = async list => {
+        savedEntries = list; exportDateMode = 'all';
+        const got = {}; window.shareOrDownload = async (blob, name) => { got[name] = blob; return true; };
+        await runExport();
+        const zipName = Object.keys(got).find(n => n.endsWith('.zip'));
+        if (!zipName) return { names: [], toast: document.getElementById('toast').textContent };
+        const zip = await JSZip.loadAsync(got[zipName]);
+        const names = Object.keys(zip.files);
+        const dn = names.find(n => /^NPS_Notes_and_Findings_\d+\.docx$/.test(n));
+        const xml = dn ? await (await JSZip.loadAsync(await zip.file(dn).async('uint8array'))).file('word/document.xml').async('string') : '';
+        const paras = xml.split('</w:p>').map(p => p.replace(/<[^>]+>/g, '').replace(/ /g, ' ').trim()).filter(Boolean);
+        const csv = await zip.file(names.find(n => n.endsWith('.csv'))).async('string');
+        return { names, paras, csv, red: (xml.match(/w:fill="A4161A"/g) || []).length, grey: (xml.match(/w:fill="D5DAE0"/g) || []).length };
+      };
+      const details = ['Antifreeze drum not labeled', 'Day tank for boilers', 'Battery backup needs Tier 2', 'Offload manifold', 'Elevator'];
+      const mixed = await run([
+        finding('f1', PH, '2b', details[0], 10),
+        note('n1', PH, details[1], 9),                                  // earlier than the finding, still after it
+        finding('f2', MU, '2a', details[2], 11),
+        note('n2', 'Liberty Island - Dock', details[3], 13),           // a typed location with no park suffix
+        note('n3', MU, details[4], 12),
+      ]);
+      mixed.seq = (mixed.paras || []).filter(p => /^(Liberty Island - |FINDING|NOTE\b)/.test(p) || details.includes(p)).map(p => p.replace(/\s{2,}.*/, ''));
+      const only = await run([finding('f3', PH, '2b', details[0], 10)]);
+      return { mixed, only: { names: only.names, tags: (only.paras || []).filter(p => /^(FINDING|NOTE)\b/.test(p)).map(p => p.replace(/\s{2,}.*/, '')), toast: only.toast } };
+    });
+    const m = r.mixed;
+    const want = ['Liberty Island - Dock', 'NOTE', 'Offload manifold',
+      'Liberty Island - Museum', 'FINDING 001', 'Battery backup needs Tier 2', 'NOTE', 'Elevator',
+      'Liberty Island - Power House', 'FINDING 002', 'Antifreeze drum not labeled', 'NOTE', 'Day tank for boilers'];
+    if (!m.names.some(n => /^NPS_Notes_and_Findings_\d+\.docx$/.test(n))) errs.push('no Notes & Findings Word file in the ZIP: ' + JSON.stringify(m.names));
+    else {
+      if (JSON.stringify(m.seq) !== JSON.stringify(want)) errs.push('Word file order or tags: ' + JSON.stringify(m.seq));
+      if (!m.paras.some(p => /2 findings\s+•\s+3 notes/.test(p))) errs.push('the counts line does not say 2 findings and 3 notes');
+      if (m.red !== 2 || m.grey !== 3) errs.push(`tag colours: ${m.red} red FINDING tags, ${m.grey} grey NOTE tags (want 2 and 3)`);
+      if (!m.paras.some(p => /^FINDING 001\s+Priority 2a\s+•\s+Hazard Communication/.test(p))) errs.push('a finding tag does not carry its priority and sheet');
+      if (!m.paras.some(p => /^NOTE\s+Observation only — not a finding/.test(p))) errs.push('a note tag does not say it is not a finding');
+      const rowOf = d => (m.csv.split('\n').find(l => l.includes(d)) || '');
+      if (!rowOf('Battery backup').includes('"001"') && !rowOf('Battery backup').includes(',001,')) errs.push('the Word file\'s FINDING 001 is not finding 001 in the CSV: ' + rowOf('Battery backup'));
+    }
+    if (!r.only.names.some(n => /^NPS_Notes_and_Findings_\d+\.docx$/.test(n)) || JSON.stringify(r.only.tags) !== '["FINDING 001"]')
+      errs.push('a findings-only export: ' + JSON.stringify(r.only));
+    await ctx.close();
+  } finally { await b.close(); }
+  if (errs.length) throw new Error(errs.join('; '));
+}
+
 // ---- locations: area names and places with no map position ----
 // The Statue of Liberty data names every place by its island and carries places
 // no NPS service gives a position. A search for "ellis" finds every Ellis Island
@@ -1161,7 +1228,7 @@ async function pool(items, n, fn) {
   };
   try { await staticChecks(S); report('PASS', '-', 'static-checks'); } catch (e) { report('FAIL', '-', 'static-checks', e.message); }
   if (!S.baselines.length) report(STRICT ? 'FAIL' : 'SKIP', '-', 'update-from-earlier-releases', 'no earlier release in git history (a shallow clone needs fetch-depth: 0)');
-  const PAGE_CHECKS = { messages, 'live-backup': liveBackup, 'repeat-switch': repeatSwitch, 'prior-picker': priorPicker, 'repeat-hint': repeatHint, 'repeat-pick': repeatPick, 'saved-filter': savedFilter, locations };   // run without a service worker
+  const PAGE_CHECKS = { messages, 'live-backup': liveBackup, 'repeat-switch': repeatSwitch, 'prior-picker': priorPicker, 'repeat-hint': repeatHint, 'repeat-pick': repeatPick, 'saved-filter': savedFilter, 'notes-findings-word': notesFindingsWord, locations };   // run without a service worker
   const all = Object.entries(Object.assign({}, SCENARIOS, baselineScenarios(S))).concat(Object.keys(PAGE_CHECKS).map(n => [n, null])).filter(([n]) => !ONLY || ONLY.test(n));
   await Promise.all(ENGINES.map(engine => pool(all, POOL, async ([name, fn]) => {
     if (!pw[engine]) { report('FAIL', engine, name, 'no such engine'); return; }
