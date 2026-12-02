@@ -946,7 +946,9 @@ async function repeatHint(engine, srv, S) {
 }
 
 // ---- marking a repeat: Priority 2a, and the prior finding's sheet, code and question ----
-// Picking a prior finding sets 2a (a Priority 1 the auditor chose stays), the
+// Picking a prior finding sets 2a for a repeated 1/2a/2b (a Priority 1 the
+// auditor chose stays), keeps a repeated 3 or 4 at its level (unless the auditor
+// chose a priority), leaves the priority alone for a repeated P; and takes the
 // prior finding's sheet and description code (one chosen by hand stays; the
 // report's "Storage/Management" is the form's Storage), and — with no question
 // on the entry yet — the question its citation is on: picked when it is one,
@@ -970,6 +972,8 @@ async function repeatPick(engine, srv, S) {
        ['2a', 'SPCC Planning', '40 CFR 112.3', 'Documentation/Recordkeeping'],
        ['4', 'Fuel Storage Management', 'API 653', 'Storage/Management'],
        ['2b', 'Hazard Communication', '29 CFR 1910.1200(f)(6)', 'Label/Signs'],
+       ['3', 'Hazardous Waste Management', '40 CFR 262.11', 'Documentation/Recordkeeping'],
+       ['P', 'Used Oil Management', '40 CFR 279.22(c)', ''],
       ].forEach(([pri, sheet, cite, dc], i) => ws.addRow(['STLI', i + 1, new Date(Date.UTC(2021, 10, 16)), pri, sheet, 'STLI Shop', cite, dc, 'Prior finding ' + (i + 1)]));
       await handlePriorFile({ target: { files: [new File([await wb.xlsx.writeBuffer()], 'prior.xlsx')] } });
       selectedForest = 'Statue of Liberty National Monument';
@@ -989,7 +993,15 @@ async function repeatPick(engine, srv, S) {
     r = await pick(2);
     if (r.score !== '2a' || r.question || !r.listed || r.listed.split(',').length < 2 || !r.listed.split(',').every(c => c.startsWith('SPCC.'))) errs.push('a repeat whose citation is on several questions does not list them: ' + JSON.stringify(r));
     r = await pick(3);
-    if (r.score !== '2a' || r.code !== 'Storage' || r.question || r.listed) errs.push('a repeat of a Priority 4 with "Storage/Management" and no matching question: ' + JSON.stringify(r));
+    if (r.score !== '4' || r.code !== 'Storage' || r.question || r.listed) errs.push('a repeat of a Priority 4 with "Storage/Management" and no matching question: ' + JSON.stringify(r));
+    r = await pick(5);
+    if (r.score !== '3') errs.push('a repeat of a Priority 3 did not stay 3: ' + JSON.stringify(r));
+    r = await pick(3, "setScoreButtons('2b'); scoreAuto = false;");
+    if (r.score !== '2b') errs.push('a priority the auditor chose was replaced by a repeated 4: ' + JSON.stringify(r));
+    r = await pick(3, "setScoreButtons('2b'); scoreAuto = true;");
+    if (r.score !== '4') errs.push('a suggested priority was not replaced by a repeated 4: ' + JSON.stringify(r));
+    r = await pick(6);
+    if (r.score === '2a' || r.score === 'P') errs.push('a repeat of a P set the priority (only its question may suggest one): ' + JSON.stringify(r));
     r = await pick(4);
     if (!/^HC\.\d+$/.test(r.question) || r.listed) errs.push('a citation followed by "and (7)" in its question was not matched word for word: ' + JSON.stringify(r));
     r = await pick(1, "setScoreButtons('1'); scoreAuto = false;");

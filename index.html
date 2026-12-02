@@ -5288,11 +5288,16 @@ function pickPriorFinding(idx) {
     if (qm.length === 1) { selectCitation(qm[0].i); done.push('question ' + qm[0].q.c); }
     else if (qm.length > 1) pickQuestion = qm;
   }
-  const cur = document.getElementById('entryScore').value;
-  if (cur !== '1' || scoreAuto) {
-    setScoreButtons('2a'); scoreAuto = false;
-    setHint('scoreHint', 'Set to 2a — a repeat finding');
-    done.unshift('priority 2a');
+  // A repeated non-compliance (1, 2a, 2b) is 2a — unless the auditor chose 1.
+  // A repeated 3 or 4 keeps its level: 3 or 4, unless the auditor chose one.
+  // A repeated P leaves the priority alone.
+  const cur = document.getElementById('entryScore').value, chosen = !!cur && !scoreAuto;
+  const was = normalisePriority(f.priority) || '';
+  const to = (was === '3' || was === '4') ? (chosen ? '' : was) : (was === 'P' || was === NOTE) ? '' : (chosen && cur === '1') ? '' : '2a';
+  if (to) {
+    setScoreButtons(to); scoreAuto = false;
+    setHint('scoreHint', to === '2a' ? 'Set to 2a — a repeat finding' : 'Set to ' + to + ' — the repeated finding’s priority');
+    done.unshift('priority ' + to);
   }
   // A repeat is on the prior finding's sheet by definition, whatever carried
   // over from the last entry or the question suggested.
@@ -5459,7 +5464,7 @@ updateRepeatDisplay();   // the Repeat Finding row as the switch leaves it; a re
 // every release. The bottom bar shows it, and while a newer service worker
 // is still installing (the page is fresh, the cache is last release's) it
 // says so and settles once the new worker takes control.
-const APP_VERSION = '4.19';
+const APP_VERSION = '4.20';
 let _versionTries = 0;
 // '1.10' sorts after '1.9': compare each dotted part as a number.
 function versionCompare(a, b) {
