@@ -1,6 +1,6 @@
 # NPS Photo Collector — Status
 
-**Last updated:** 2026-09-27
+**Last updated:** 2026-12-02
 
 ## Status: ✅ Web app functional and deployed (iOS shell scaffolded, TestFlight deferred)
 
