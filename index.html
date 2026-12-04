@@ -3113,6 +3113,9 @@ async function buildAndSendExport(mode) {
   const siteExport = await buildSiteExport(photosFolder, globalSeq, getBytes);
   globalSeq   = siteExport.nextSeq;
   photoCount += siteExport.photoCount;
+  // NPS-only: every file is named for the audit day(s), not the day of the export.
+  const fileDays = auditDays(allEntries, siteExport.sites.map(x => siteVisitTime(x.site)).concat(tankExport.rows.map(x => x.row.checkedAt)));
+  const fileDate = auditDateStamp(fileDays);
 
   const maxPhotos = Math.max(2, ...entryMaps.map(m => Object.keys(m).length));
 
@@ -3238,8 +3241,8 @@ async function buildAndSendExport(mode) {
   addPersonnelSheet(wb);
 
   const xlsxBuf = await wb.xlsx.writeBuffer();
-  zip.file('NPS_Report_' + datestamp() + '.xlsx', xlsxBuf);
-  zip.file('NPS_Data_'   + datestamp() + '.csv', csv);
+  zip.file('NPS_Report_' + fileDate + '.xlsx', xlsxBuf);
+  zip.file('NPS_Data_'   + fileDate + '.csv', csv);
 
   // NPS-only: the notes and findings, and the LOC site forms, as Word files in the
   // same ZIP. A Word problem never blocks the export by itself: the auditor is
@@ -3253,9 +3256,9 @@ async function buildAndSendExport(mode) {
       // Each entry's photos in ZIP order, with the bytes already read for the ZIP.
       const entryPhotosOf = e => { const m = entryMaps[allEntries.indexOf(e)] || {};
         return wordPhotoSlots({ photos: m }).map(sl => m[sl]).filter(Boolean).map(fn => Object.assign({ num: photoSeqOf(fn) }, entryPhotoBytes.get(fn))).filter(it => it.bytes); };
-      try { const b = wantNotes && await buildNotesDocx(allEntries, numbers, photosOf, entryPhotosOf); if (b) { zip.file('NPS_Notes_and_Findings_' + datestamp() + '.docx', b); wordFiles.push('Notes & Findings'); } }
+      try { const b = wantNotes && await buildNotesDocx(allEntries, numbers, photosOf, entryPhotosOf); if (b) { zip.file('NPS_Notes_and_Findings_' + fileDate + '.docx', b); wordFiles.push('Notes & Findings'); } }
       catch (e) { console.error('Notes & Findings document:', e); wordFailed.push('Notes & Findings document'); }
-      try { const b = wantSites && await buildSitesDocx(siteExport); if (b) { zip.file('NPS_LOC_Sites_' + datestamp() + '.docx', b); wordFiles.push('LOC site forms'); } }
+      try { const b = wantSites && await buildSitesDocx(siteExport); if (b) { zip.file('NPS_LOC_Sites_' + fileDate + '.docx', b); wordFiles.push('LOC site forms'); } }
       catch (e) { console.error('LOC site forms:', e); wordFailed.push('LOC site forms'); }
     }
   }
@@ -3291,7 +3294,7 @@ async function buildAndSendExport(mode) {
 
   try {
     const blob = await zip.generateAsync({ type: 'blob' });
-    const zipName = exportZipName();
+    const zipName = exportZipName(fileDays);
     if (mode === 'cloud') {
       // Nothing is stamped as exported unless SharePoint confirms the write.
       if (!await sendExportToSharePoint(blob, zipName, wordGap ? ' \u2014 without ' + wordGap : '')) return;
@@ -4283,12 +4286,32 @@ function quote(val) {
   return val;
 }
 
-// The park and the minute, so a second export on the same day cannot replace
-// the first one in SharePoint.
-function exportZipName() {
+// NPS-only: export files are named for the day the audit data was taken, not
+// the day it was exported. The entries decide it; an export holding only LOC
+// sites and tank checks goes by their times, and one with no dates by today.
+function mdyStamp(d) {
+  return `${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}${String(d.getFullYear()).slice(2)}`;
+}
+function auditDays(entries, otherTimes) {
+  const sorted = list => list.map(t => t ? new Date(t) : null).filter(d => d && !isNaN(d)).sort((a, b) => a - b);
+  let ds = sorted((entries || []).map(e => e && e.timestamp));
+  if (!ds.length) ds = sorted(otherTimes || []);
+  const today = mdyStamp(new Date());
+  return ds.length ? { first: mdyStamp(ds[0]), last: mdyStamp(ds[ds.length - 1]), today } : { first: today, last: today, today };
+}
+// "120326" for one day, "120226-120426" for several.
+function auditDateStamp(days) { return days.first === days.last ? days.first : days.first + '-' + days.last; }
+
+// The park, the audit day(s) and the minute, so a second export cannot replace
+// the first one in SharePoint. Data from an earlier day also carries the day it
+// was exported: a re-export never takes an earlier export's name, and the newest
+// is plain to see.
+function exportZipName(days) {
   const park = exportParkCode();
   const d = new Date();
-  return 'NPS_Export_' + (park ? park + '_' : '') + datestamp() + '_' +
+  days = days || auditDays([]);
+  return 'NPS_Export_' + (park ? park + '_' : '') + auditDateStamp(days) + '_' +
+         (days.last === days.today ? '' : 'exported' + days.today + '_') +
          String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0') + '.zip';
 }
 function datestamp() {
@@ -5464,7 +5487,7 @@ updateRepeatDisplay();   // the Repeat Finding row as the switch leaves it; a re
 // every release. The bottom bar shows it, and while a newer service worker
 // is still installing (the page is fresh, the cache is last release's) it
 // says so and settles once the new worker takes control.
-const APP_VERSION = '4.22';
+const APP_VERSION = '4.23';
 let _versionTries = 0;
 // '1.10' sorts after '1.9': compare each dotted part as a number.
 function versionCompare(a, b) {
@@ -6110,9 +6133,12 @@ function siteRegion(s) {
   return String((name && FOREST_TO_REGION[name]) || '').split(' ')[0];
 }
 // The visit is when the site was photographed, else when its GPS was taken.
+function siteVisitTime(s) {
+  const times = Object.values((s && s.photos) || {}).map(p => p && p.timestamp).filter(Boolean).sort();
+  return times[0] || (s && (s.gpsAt || s.createdAt)) || '';
+}
 function siteVisitDate(s) {
-  const times = Object.values(s.photos || {}).map(p => p && p.timestamp).filter(Boolean).sort();
-  const d = new Date(times[0] || s.gpsAt || s.createdAt || '');
+  const d = new Date(siteVisitTime(s));
   return isNaN(d) ? '' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
 }
 function sitePhotoSlots(s) {
@@ -7618,7 +7644,7 @@ async function generateWordReport() {
   try {
     const blob = await D.Packer.toBlob(doc);
     const tag  = (parks.filter(Boolean).join('-') || sanitizeSegment(selectedForest) || 'NPS').substring(0, 24);
-    if (!await shareOrDownload(blob, 'NPS_Photo_Log_' + tag + '_' + datestamp() + '.docx')) { showToast('Word report cancelled', true); return; }
+    if (!await shareOrDownload(blob, 'NPS_Photo_Log_' + tag + '_' + auditDateStamp(auditDays(allEntries)) + '.docx')) { showToast('Word report cancelled', true); return; }
     showToast(`Word report: ${allEntries.length} entr${allEntries.length === 1 ? 'y' : 'ies'}, ${items.length} photo${items.length === 1 ? '' : 's'}${misses ? ' (⚠ ' + misses + ' missing)' : ''}`);
   } catch (e) {
     console.error('Word report error:', e);

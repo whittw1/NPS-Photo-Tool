@@ -1,6 +1,6 @@
 # NPS Photo Collector — Architecture
 
-**Document date:** 2026-09-25, updated 2026-12-02 · reflects app version v4.22 and service-worker cache `nps-collector-v4.22`; iOS marketing version 1.0 / build 1 (scaffold only, never uploaded).
+**Document date:** 2026-09-25, updated 2026-12-04 · reflects app version v4.23 and service-worker cache `nps-collector-v4.23`; iOS marketing version 1.0 / build 1 (scaffold only, never uploaded).
 
 This is the deep-dive technical reference. Companion documents:
 - [README.md](README.md) — feature overview and the USFS-vs-NPS difference table
@@ -344,14 +344,14 @@ Note: going through `<input type=file>` means **iOS strips EXIF and re-encodes**
 
 **Photo naming:** one **global 4-digit sequence** across the whole export (`0001…`), ordered **in finding order** (`findingOrder()`: park, priority, sheet, question code, location — so photo 001 belongs to finding 001; USFS orders by entry), then slot (`p_main`, `p_wide`, extras by index). Name = `MMDDYY_<segments>_NNNN` where the location string is split on any of `-> → > – — | /` and the **last two segments** are kept, each sanitized to `[a-zA-Z0-9_- ]`, spaces→underscores. With the bundled data that yields `MMDDYY_Location_PARKCODE_NNNN` (e.g. `091026_A-Frame_at_Happy_Isles_YOSE_0001.jpg`). Extension is `.jpg` unless the stored MIME says PNG.
 
-**ZIP contents** (`NPS_Export_<PARK>_<MMDDYY>_<HHMM>.zip`, via JSZip — the park and the minute are in the name so a second export on the same day cannot replace the first, v4.3):
+**ZIP contents** (`NPS_Export_<PARK>_<AUDIT DAY(S)>_<HHMM>.zip`, via JSZip — the park and the minute are in the name so a second export cannot replace the first, v4.3). **File dates are the audit's, not the export's (v4.23):** `auditDays(entries, otherTimes)` takes the first and last local day of the exported entries' timestamps (an export with no dated entries goes by its LOC sites' `siteVisitTime()` and tank rows' `checkedAt`; nothing dated → today), and `auditDateStamp()` writes `MMDDYY` for one day or `MMDDYY-MMDDYY` for a span. When the last audit day is not today, `exportZipName(days)` adds `exported<MMDDYY>_` before the time, so a re-export of an earlier day never takes the first export's name (SharePoint uploads replace a same-named file) and the newest is plain to see — e.g. `NPS_Export_STLI_120326_exported120426_0930.zip`. Every file inside the ZIP and the Word Report use the audit stamp; the backup JSON keeps the shared `datestamp()` (today). Photo names already used the entry's own date. Tested by the `export-file-dates` page check:
 
 ```
 photos/MMDDYY_Location_PARKCODE_0001.jpg …
-NPS_Report_MMDDYY.xlsx
-NPS_Data_MMDDYY.csv
-NPS_Notes_and_Findings_MMDDYY.docx   when there are entries
-NPS_LOC_Sites_MMDDYY.docx            when there are LOC sites
+NPS_Report_<AUDIT DAY(S)>.xlsx
+NPS_Data_<AUDIT DAY(S)>.csv
+NPS_Notes_and_Findings_<AUDIT DAY(S)>.docx   when there are entries
+NPS_LOC_Sites_<AUDIT DAY(S)>.docx            when there are LOC sites
 ```
 
 Excel refuses a row taller than 409 points and a cell longer than 32,767 characters, so cells are capped at 32,000 (`EXCEL_MAX_CELL`, `EXCEL_MAX_ROW_H`); the CSV keeps the full text (v3.1).
@@ -386,7 +386,7 @@ A second, independent export behind the **Word Report** button in the same dialo
 - **Same photo numbers:** the global sequence is rebuilt in the same finding order with the identical slot ordering, and — as in `runExport()` — a photo that cannot be loaded does not consume a number. So "Photo 003" in the report is the file ending `_0003.jpg` in the ZIP and `003` in the Excel report.
 - **Layout follows the report's Attachment 5:** letter portrait, 0.75 in margins, Arial. A brown banner (parks, counts by priority, photo count, date span), then **one section per park** (page break between parks) listing **every finding in finding-number order**: a `keepNext` header block — the entry tag from `wordEntryTag()` (v4.22: `FINDING NNN` shaded red with `Priority 2b · <sheet>` beside it, or `NOTE` shaded grey with "Observation only — not a finding"), then location, description, question + description code, `Repeat of YYYY-Finding ###`, all beside the tag-coloured left bar from `wordEntryBar()` — followed by its photos, one per row inside a single-cell `cantSplit` table captioned `Photo NNN · Finding NNN` (the kind in the tag's colour, `wordEntryCaptionRun()`) with GPS and capture time, or a single **"No Photo Available"** card when the finding has none. Each image keeps its aspect ratio, fitted into 640 × 330 px at 96 dpi, which puts two photos on a page. Audit team and park personnel tables close the document.
 - **Report only:** it does **not** stamp `exportedAt` and does **not** offer the post-export delete. The ZIP remains the archival export — the same split the DLA tool uses.
-- **Delivery:** `shareOrDownload()` with `NPS_Photo_Log_<PARKCODES>_MMDDYY.docx`.
+- **Delivery:** `shareOrDownload()` with `NPS_Photo_Log_<PARKCODES>_<AUDIT DAY(S)>.docx` (the entries' day or span, v4.23).
 
 Note: docx 8.2.2 names every embedded image `.png` inside the package whatever its real format. The bytes are the stored JPEGs and Word reads them (the DLA tool has shipped this combination for months), but re-check in Word if the library is ever upgraded.
 

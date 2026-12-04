@@ -1150,6 +1150,84 @@ async function notesFindingsWord(engine, srv, S) {
   if (errs.length) throw new Error(errs.join('; '));
 }
 
+// ---- export file names carry the audit day, not the export day ----
+// Yesterday's entries exported today are named for yesterday, and the ZIP also
+// says when it was exported, so it never takes the name of the first export.
+// Several days give a range; an export holding only LOC sites goes by the visit.
+async function exportFileDates(engine, srv, S) {
+  srv.st.site = site(S.current);
+  const b = await pw[engine].launch();
+  const errs = [];
+  try {
+    const ctx = await b.newContext({ serviceWorkers: 'block' });
+    const page = await ctx.newPage();
+    page.on('dialog', d => d.dismiss().catch(() => {}));
+    await page.goto(srv.base + '/index.html', { waitUntil: 'load' });
+    await page.waitForFunction(() => typeof runExport === 'function' && typeof NOTE !== 'undefined' && typeof docx !== 'undefined' && typeof JSZip !== 'undefined', null, { timeout: 30000 });
+    const r = await page.evaluate(async () => {
+      const day = (back, h) => { const d = new Date(); d.setDate(d.getDate() - back); d.setHours(h || 12, 0, 0, 0); return d; };
+      const mdy = d => String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0') + String(d.getFullYear()).slice(2);
+      const T = mdy(day(0)), Y = mdy(day(1)), D2 = mdy(day(2)), D3 = mdy(day(3));
+      const entry = (id, back, h) => ({ id, park: 'STLI', location: 'Liberty Island - Museum — STLI', score: '2b', details: 'Entry ' + id,
+        timestamp: day(back, h).toISOString(), photos: {}, protocolArea: 'Hazard Communication (HAZCOM)', teamGuideCitation: 'HC.09', descCode: 'Label/Signs' });
+      const run = async (list, sites) => {
+        savedEntries = list; locSites = sites || []; exportDateMode = 'all';
+        const got = {}; window.shareOrDownload = async (blob, name) => { got[name] = blob; return true; };
+        await runExport();
+        const zipName = Object.keys(got).find(n => n.endsWith('.zip')) || '';
+        const inZip = zipName ? Object.keys((await JSZip.loadAsync(got[zipName])).files).filter(n => !n.startsWith('photos/')) : [];
+        let report = '';
+        if (list.length) {
+          const g2 = {}; window.shareOrDownload = async (blob, name) => { g2[name] = blob; return true; };
+          await generateWordReport();
+          report = Object.keys(g2)[0] || '';
+        }
+        return { zipName, inZip, report };
+      };
+      return {
+        T, Y, D2, D3,
+        yesterday: await run([entry('a', 1, 9), entry('b', 1, 16)]),
+        today:     await run([entry('c', 0, 9)]),
+        span:      await run([entry('d', 2, 10), entry('e', 0, 8)]),
+        pastSpan:  await run([entry('f', 1, 10), entry('g', 2, 8)]),
+        sitesOnly: await run([], [{ id: 'st_x', park: 'STLI', name: 'Dock fuel station', siteId: '', createdAt: day(3, 10).toISOString(),
+          latitude: null, longitude: null, gpsAccuracy: null, gpsAt: null, contacts: '', notes: '', photos: {} }]),
+        yearEnd:   auditDateStamp(auditDays([{ timestamp: new Date(2027, 0, 2, 12).toISOString() }, { timestamp: new Date(2026, 11, 31, 12).toISOString() }])),
+        entriesWin: auditDateStamp(auditDays([{ timestamp: new Date(2026, 11, 2, 12).toISOString() }], [new Date(2026, 10, 30, 12).toISOString()])),
+        otherOnly: auditDateStamp(auditDays([{ timestamp: '' }], [new Date(2026, 10, 30, 12).toISOString()])),
+        none:      auditDateStamp(auditDays([{ timestamp: '' }], [])),
+      };
+    });
+    const { T, Y, D2, D3 } = r;
+    const zipIs = (what, got, re) => { if (!re.test(got.zipName)) errs.push(`${what}: ZIP named ${JSON.stringify(got.zipName)}, want ${re}`); };
+    const insideAre = (what, got, stamp) => {
+      for (const want of ['NPS_Report_' + stamp + '.xlsx', 'NPS_Data_' + stamp + '.csv', 'NPS_Notes_and_Findings_' + stamp + '.docx'])
+        if (!got.inZip.includes(want)) errs.push(`${what}: no ${want} in the ZIP: ${JSON.stringify(got.inZip)}`);
+    };
+    const reportIs = (what, got, stamp) => { if (got.report !== 'NPS_Photo_Log_STLI_' + stamp + '.docx') errs.push(`${what}: Word Report named ${JSON.stringify(got.report)}, want NPS_Photo_Log_STLI_${stamp}.docx`); };
+
+    zipIs('yesterday\'s entries', r.yesterday, new RegExp(`^NPS_Export_(?:[A-Z]{4}_)?${Y}_exported${T}_\\d{4}\\.zip$`));
+    insideAre('yesterday\'s entries', r.yesterday, Y);
+    reportIs('yesterday\'s entries', r.yesterday, Y);
+    zipIs('today\'s entries', r.today, new RegExp(`^NPS_Export_(?:[A-Z]{4}_)?${T}_\\d{4}\\.zip$`));
+    insideAre('today\'s entries', r.today, T);
+    reportIs('today\'s entries', r.today, T);
+    zipIs('two days ago to today', r.span, new RegExp(`^NPS_Export_(?:[A-Z]{4}_)?${D2}-${T}_\\d{4}\\.zip$`));
+    insideAre('two days ago to today', r.span, D2 + '-' + T);
+    reportIs('two days ago to today', r.span, D2 + '-' + T);
+    zipIs('two days ago to yesterday', r.pastSpan, new RegExp(`^NPS_Export_(?:[A-Z]{4}_)?${D2}-${Y}_exported${T}_\\d{4}\\.zip$`));
+    reportIs('two days ago to yesterday', r.pastSpan, D2 + '-' + Y);
+    zipIs('LOC sites only', r.sitesOnly, new RegExp(`^NPS_Export_(?:[A-Z]{4}_)?${D3}_exported${T}_\\d{4}\\.zip$`));
+    if (!r.sitesOnly.inZip.includes('NPS_LOC_Sites_' + D3 + '.docx')) errs.push('LOC sites only: no NPS_LOC_Sites_' + D3 + '.docx in the ZIP: ' + JSON.stringify(r.sitesOnly.inZip));
+    if (r.yearEnd !== '123126-010227') errs.push('a span over New Year: ' + r.yearEnd + ' (want 123126-010227)');
+    if (r.entriesWin !== '120226') errs.push('entries and an earlier LOC site: ' + r.entriesWin + ' (want the entries\' day, 120226)');
+    if (r.otherOnly !== '113026') errs.push('undated entries and a LOC site: ' + r.otherOnly + ' (want the site\'s day, 113026)');
+    if (r.none !== T) errs.push('nothing dated: ' + r.none + ' (want today, ' + T + ')');
+    await ctx.close();
+  } finally { await b.close(); }
+  if (errs.length) throw new Error(errs.join('; '));
+}
+
 // ---- locations: area names and places with no map position ----
 // The Statue of Liberty data names every place by its island and carries places
 // no NPS service gives a position. A search for "ellis" finds every Ellis Island
@@ -1246,7 +1324,7 @@ async function pool(items, n, fn) {
   };
   try { await staticChecks(S); report('PASS', '-', 'static-checks'); } catch (e) { report('FAIL', '-', 'static-checks', e.message); }
   if (!S.baselines.length) report(STRICT ? 'FAIL' : 'SKIP', '-', 'update-from-earlier-releases', 'no earlier release in git history (a shallow clone needs fetch-depth: 0)');
-  const PAGE_CHECKS = { messages, 'live-backup': liveBackup, 'repeat-switch': repeatSwitch, 'prior-picker': priorPicker, 'repeat-hint': repeatHint, 'repeat-pick': repeatPick, 'saved-filter': savedFilter, 'notes-findings-word': notesFindingsWord, locations };   // run without a service worker
+  const PAGE_CHECKS = { messages, 'live-backup': liveBackup, 'repeat-switch': repeatSwitch, 'prior-picker': priorPicker, 'repeat-hint': repeatHint, 'repeat-pick': repeatPick, 'saved-filter': savedFilter, 'notes-findings-word': notesFindingsWord, 'export-file-dates': exportFileDates, locations };   // run without a service worker
   const all = Object.entries(Object.assign({}, SCENARIOS, baselineScenarios(S))).concat(Object.keys(PAGE_CHECKS).map(n => [n, null])).filter(([n]) => !ONLY || ONLY.test(n));
   await Promise.all(ENGINES.map(engine => pool(all, POOL, async ([name, fn]) => {
     if (!pw[engine]) { report('FAIL', engine, name, 'no such engine'); return; }

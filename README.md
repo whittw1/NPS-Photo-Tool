@@ -2,7 +2,7 @@
 
 A Progressive Web App (PWA) for National Park Service Environmental Audit Program field work: GPS-tagged photos, searchable EnviroCheck question lookup, 1/2a/2b/3/4/P priorities, repeat-finding links to the previous audit, and exports laid out like the WASO findings spreadsheet and the report's photo log. Works offline, and — once you sign in with your Microsoft work account — backs up to the firm's SharePoint as you go and can send the export there directly. Forked from the [USFS Photo Collector](https://github.com/whittw1/USFS-Photo-Tool) (itself forked from the DLA Audit Photo Tool).
 
-**Live (web):** https://victorious-ocean-0a7852b10.3.azurestaticapps.net · current version **v4.22**, shown in the app's bottom bar
+**Live (web):** https://victorious-ocean-0a7852b10.3.azurestaticapps.net · current version **v4.23**, shown in the app's bottom bar
 
 Deep technical reference: [ARCHITECTURE.md](ARCHITECTURE.md). Deployment status and release history: [Status.md](Status.md). Live backup setup: [api/README.md](api/README.md).
 
@@ -72,7 +72,7 @@ NPS-Photo-Tool/
 | Findings sort / numbering | citation-bearing first, then scored, then General | The WASO sort — park, priority (1 → P), sheet, question code, location — with finding numbers `001…` assigned per park at export time; photos are numbered in the same order |
 | Branding | FS green `#2e7d32` | NPS brown `#5c3b1e` |
 | Storage keys | `usfs_*`, IDB `usfs_photos_v1`, FS dir `usfs_photos/` | `nps_*`, IDB `nps_photos_v1`, FS dir `nps_photos/` |
-| Export files | `USFS_Export_MMDDYY.zip` … | `NPS_Export_<PARK>_<MMDDYY>_<HHMM>.zip`, and inside it `NPS_Report_…xlsx`, `NPS_Data_…csv`, `NPS_Notes_and_Findings_…docx`, `NPS_LOC_Sites_…docx`; the Word Report is `NPS_Photo_Log_<PARKS>_…docx` |
+| Export files | `USFS_Export_MMDDYY.zip` … | `NPS_Export_<PARK>_<audit day>_<HHMM>.zip`, and inside it `NPS_Report_…xlsx`, `NPS_Data_…csv`, `NPS_Notes_and_Findings_…docx`, `NPS_LOC_Sites_…docx`; the Word Report is `NPS_Photo_Log_<PARKS>_…docx`. Since v4.23 the date is the day the data was taken (`120326`, or `120226-120426` for several days), not the export day; a ZIP of an earlier day's data adds `exported<MMDDYY>_` before the time |
 
 Everything else — photo capture and three-tier durable storage, service worker discipline, autosave, and the search engine itself — is shared with the USFS `index.html` and meant to stay **textually identical**; fixes made here to shared code that the USFS app has not received yet are listed under *Port candidates* in [Status.md](Status.md). Only the reference data and hint tables the search ranks over differ. The export pipeline (`runExport`, `buildAndSendExport`, `generateWordReport`) and the entry form have diverged for the NPS report format; the NPS-only logic lives in the **NPS AUDIT DATA**, **SPCC TANK CHECK + PERSONNEL**, **LOC / EDL SITES**, **LIVE BACKUP TO SHAREPOINT** and **WORD PHOTO LOG** sections at the bottom of the file, and in **EXPORT STRAIGHT TO SHAREPOINT** after the utilities.
 
@@ -122,7 +122,7 @@ The USFS and NPS apps are kept in sync by hand-porting fixes between them. Keep 
 | Native filesystem (iOS app) | Durable full-resolution photos | `DATA/nps_photos/<dbKey>.jpg` |
 | IndexedDB | Full-resolution photos (web build; redundancy on iOS) | db `nps_photos_v1`, store `photos` |
 | localStorage fallback | Last-resort photo copy | `photo_full_<dbKey>` |
-| Service worker cache | App shell, data JSON, JSZip, ExcelJS, docx | `nps-collector-v4.22` (always matches the app version) |
+| Service worker cache | App shell, data JSON, JSZip, ExcelJS, docx | `nps-collector-v4.23` (always matches the app version) |
 | SharePoint (live backup on) | Off-device copy: state file, photo index, photos | `NPS/Audits/<park>/<year>/Live Backup/` |
 
 Unique `nps_*` keys let this app coexist with the USFS and DLA apps on the same device.
